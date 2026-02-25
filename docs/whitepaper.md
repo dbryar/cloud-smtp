@@ -1,0 +1,340 @@
+# Payment-to-Receive: Economic Ingress Control for SMTP
+
+**A whitepaper on reputation-gated micropayments as a structural solution to email spam**
+
+Daniel Bryar, February 2026
+
+---
+
+## Abstract
+
+Email spam persists because the cost of sending a message is externalized to the receiver. Thirty years of technical countermeasures -- from content filters to cryptographic authentication -- have reduced spam's visibility without altering its economics. This paper argues that the only durable solution is to make unsolicited bulk email economically irrational at the protocol level.
+
+We propose a system where every sender begins with a neutral reputation and sends their first message for free. Subsequent messages are free as long as the sender maintains good standing. Only senders whose behavior triggers negative reputation signals -- spam complaints, content filter hits, bulk sending without engagement -- face an economic gate. The gate imposes a payment denominated in real currency on a convex curve: the worse the reputation, the higher the cost. Payment grants one delivery attempt but does not buy reputation. Reputation is earned only through recipient behavior (reads, replies, allowlisting).
+
+Unlike proof-of-work (Hashcash, Penny Black), this system cannot be amortized by specialized hardware or botnets. Unlike sender certification (Goodmail, Bonded Sender), it requires no centralized intermediary. Unlike flat postage, it imposes zero cost on legitimate senders. The payment flows directly to the recipient's domain operator -- a reversal of the economic externality that makes spam profitable.
+
+We present a reference implementation, analyze the game theory, and compare with every significant prior attempt.
+
+---
+
+## 1. The Problem: Externalized Cost
+
+### 1.1 The Economics of Spam
+
+Spam is an externality problem. Rao and Reiley (2012) measured the ratio precisely: spammers and spam-advertised merchants collect gross worldwide revenues of approximately $200 million per year, while American firms and consumers bear costs of approximately $20 billion per year. The externality ratio is **100:1**.
+
+This ratio persists because the marginal cost of sending one additional spam message is effectively zero. Botnet infrastructure delivers messages at $0.0001/message or less (Kaspersky, 2012). At these economics, a response rate of one in a million (0.0001%) is sufficient for a spammer to break even (Rao & Reiley, 2012). No content-based filter can sustainably win against an adversary whose marginal cost is zero and whose break-even threshold is one-in-a-million.
+
+### 1.2 Why Authentication Doesn't Solve It
+
+SPF (RFC 7208), DKIM (RFC 6376), and DMARC (RFC 7489) verify that a message came from the domain it claims to come from. They answer the question "who sent this?" but not "does the recipient want this?"
+
+A spammer who registers `cheap-pharma-deals.com`, configures valid SPF records, signs messages with DKIM, and publishes a DMARC policy at `p=reject` will pass all three checks perfectly. Authentication proves provenance, not intent.
+
+### 1.3 Why Content Filtering Is a Treadmill
+
+Content filtering is an adversarial arms race. For every Bayesian classifier deployed, spammers evolve their templates. For every regex pattern, obfuscation techniques emerge. Machine learning classifiers require continuous retraining. The defender must be correct on every message; the attacker needs to succeed only often enough to remain profitable -- and at one-in-a-million, "often enough" is vanishingly rare.
+
+Content filtering is necessary but insufficient. It treats symptoms while the underlying economic incentive remains intact.
+
+---
+
+## 2. Prior Art: What Has Been Tried
+
+### 2.1 Proof-of-Work: Hashcash (Back, 1997)
+
+Hashcash, proposed by Adam Back in 1997 and building on Dwork and Naor's 1992 paper "Pricing via Processing," requires senders to compute a partial SHA-1 hash collision before sending each message. The computation takes roughly one second on contemporary hardware, verifiable in microseconds by the receiver.
+
+**Why it failed:**
+
+1. **Symmetric cost.** A newsletter operator sending to 100,000 legitimate subscribers pays the same per-message cost as a spammer. The protocol cannot distinguish intent.
+
+2. **Hardware acceleration.** SHA-1 is embarrassingly parallel. A modern GPU computes hashes three orders of magnitude faster than a CPU. Purpose-built ASICs (as later demonstrated by Bitcoin mining) achieve six or more orders of magnitude improvement. The difficulty level required to deter GPU-equipped spammers renders the system unusable for legitimate senders on commodity hardware.
+
+3. **Botnet amortization.** Botnets externalize computation to compromised machines. The spammer pays nothing for the CPU cycles consumed. Proof-of-work shifts the cost from the sender to the sender's electricity bill; botnets shift it to the victim's electricity bill. The externality is preserved, not eliminated.
+
+SpamAssassin supported Hashcash verification from version 2.70 but removed support in June 2019 (version 3.4.3). No major email provider ever required it.
+
+### 2.2 Computational Puzzles: Penny Black (Microsoft Research, 2003)
+
+Microsoft's Penny Black project explored requiring senders to solve computational puzzles taking approximately 10 seconds per message. At that rate, a sender could transmit at most 8,000 messages per day. Sending to 25 million recipients would take 8.5 years.
+
+Bill Gates announced at Davos in January 2004 that "two years from now, spam will be solved," citing computational puzzles and digital postage stamps. By 2007, global spam volume had exceeded 10.8 trillion messages. The project was quietly shelved without producing a deployed standard.
+
+Penny Black suffered the same fundamental flaw as Hashcash: it imposed a flat computational cost that could not distinguish between a marketing department sending a product announcement and a botnet sending phishing lures.
+
+### 2.3 Sender Certification: Goodmail CertifiedEmail (2003-2011)
+
+Goodmail Systems raised $40 million to operate a paid certification service. Senders who met technical and business criteria paid approximately $0.0025 per message to have their email cryptographically signed. Receiving ISPs (AOL, Yahoo, Comcast, Verizon) routed certified messages directly to the inbox, bypassing spam filters.
+
+**Why it failed:**
+
+1. **Centralized toll booth.** Goodmail was a single intermediary that ISPs had to adopt. This created a natural monopoly and required industry-wide coordinated adoption.
+
+2. **Perverse incentive.** Receiving ISPs had a financial motivation to make their spam filters *more aggressive* to increase the value of the certified bypass lane -- a conflict of interest the EFF characterized as a "shakedown."
+
+3. **Did not reduce spam.** Certification guaranteed delivery for paying senders but did nothing about the 99.9% of email that was uncertified spam. It created a premium lane while leaving the highway congested.
+
+4. **Payment flowed to the wrong party.** Senders paid Goodmail, who split revenue with ISPs. The *recipient* -- the party actually harmed by spam -- received nothing.
+
+Goodmail shut down on February 8, 2011, after a failed acquisition.
+
+### 2.4 Bond-Based Systems: IronPort Bonded Sender (2003-2005)
+
+IronPort's Bonded Sender Program required senders to post a financial bond that was debited when recipient spam complaints exceeded a threshold. By May 2004, over 28,000 organizations participated, including a partnership with Microsoft for Hotmail.
+
+The bond model was theoretically superior to flat postage. Joseph and Thevaranjan (2008) demonstrated analytically that bond-based systems "take advantage of [email's] interactivity" -- the cost is realized only on rejection, creating a direct link between sender behavior and financial consequence. Under a flat postage model, the cost is realized regardless of whether the message is wanted.
+
+**Why it failed:** The bond was administered by IronPort (later acquired by Cisco, with the program sold to Return Path in 2005). The system required a centralized intermediary to hold bonds and adjudicate complaints. This created the same single-point-of-failure and adoption-coordination problem as Goodmail.
+
+### 2.5 The IETF: draft-kruithof-spam-reducing (2005)
+
+Wilbert Kruithof's 2005 Internet-Draft proposed an SMTP extension where senders deposit funds to request delivery. Accepted emails trigger refunds; rejected messages transfer funds to the service provider. The draft expired without adoption, partly because the micropayment infrastructure it assumed (decentralized accounting servers with cross-provider settlement) did not exist.
+
+### 2.6 Summary of Prior Failures
+
+Every prior attempt at economic friction for email has failed for one of three reasons:
+
+1. **Symmetric cost** (Hashcash, Penny Black, flat postage) -- punishes legitimate volume senders equally.
+2. **Centralized intermediary** (Goodmail, Bonded Sender, Kruithof) -- requires industry-wide adoption and creates monopoly risk.
+3. **Hardware amortization** (Hashcash, all PoW schemes) -- computational cost can be externalized to botnets or specialized hardware.
+
+---
+
+## 3. The Proposal: Reputation-Gated Payment-to-Receive
+
+### 3.1 Design Principles
+
+1. **First contact is free.** Unknown senders start at neutral reputation (score 50 on a 0-100 scale) and send without restriction. This is non-negotiable. Any system that gates first contact will fail to achieve adoption because it breaks a fundamental expectation of email.
+
+2. **Payment is triggered only by bad behavior.** The gate activates when a sender's reputation drops below 50 as a result of their own actions: spam complaints, content filter hits, bounce rates, lack of engagement.
+
+3. **Payment does not buy reputation.** Payment grants one delivery attempt for one message to one recipient. The sender's reputation changes only based on what happens after delivery: reads, replies, allowlisting (positive), or spam marks, bounces (negative).
+
+4. **Cost is convex.** The cost function is exponential in the distance below the threshold. A sender at score 45 pays $0.01. A sender at score 30 pays $1. A sender at score 10 pays $500. The curve has no upper bound.
+
+5. **Payment flows to the recipient's domain.** The MX operator receives the payment directly. There is no intermediary, no certification authority, no centralized toll booth.
+
+6. **Each domain is sovereign.** The receiving domain chooses its own threshold, reject floor, cost parameters, and payment methods. There is no requirement for global coordination.
+
+### 3.2 The Protocol Flow
+
+```
+Sender MTA                              Receiving MX
+    |                                        |
+    |--- EHLO mail.sender.com ------------->|
+    |<-- 250 OK (ECONFRI advertised) -------|
+    |--- MAIL FROM:<user@sender.com> ------>|
+    |<-- 250 OK ----------------------------|
+    |--- RCPT TO:<user@receiver.com> ------>|
+    |                                        |
+    |    [MX looks up composite reputation   |
+    |     for (sender domain, MTA domain)]   |
+    |                                        |
+    |    Case A: score >= 50                 |
+    |<-- 250 OK ----------------------------|
+    |--- DATA ... ------------------------->|
+    |<-- 250 OK ----------------------------|
+    |                                        |
+    |    Case B: 5 <= score < 50             |
+    |<-- 450 4.7.1 Sender verification      |
+    |    required; visit                     |
+    |    https://mx.receiver.com/pay?t=xxx  |
+    |                                        |
+    |    [Sender or human visits URL,        |
+    |     pays $cost, receives token]        |
+    |                                        |
+    |--- RCPT TO:<user@receiver.com> ------>|
+    |<-- 250 OK (token consumed) ---------- |
+    |--- DATA ... ------------------------->|
+    |<-- 250 OK ----------------------------|
+    |                                        |
+    |    Case C: score < 5                   |
+    |<-- 450 4.7.1 Sender verification      |
+    |    required                            |
+    |    [No URL -- cost prohibitive]        |
+```
+
+### 3.3 Why This Cannot Be Amortized
+
+**Not by hardware.** The cost is denominated in currency, not computation. A GPU farm cannot mine dollars. A botnet cannot generate payment tokens. The only way to pay the gate is to transfer real value.
+
+**Not by volume.** The cost is per-message and per-recipient. Sending to 1,000 recipients when gated costs 1,000x the per-message fee. At score 30 ($1/message), a campaign to 100,000 recipients costs $100,000. The economics of spam -- which depend on near-zero marginal cost -- collapse entirely.
+
+**Not by identity rotation.** A new identity starts at neutral (50) and sends the first message free. But the spammer gets exactly one free message per identity. After the first message triggers negative feedback, the identity is gated. Creating a million identities yields a million first messages -- but zero sustained campaigns.
+
+### 3.4 Why Legitimate Senders Are Unaffected
+
+A B2B sales representative sending personalized cold outreach:
+
+- Starts at neutral reputation (50). First messages are free.
+- Recipients read and reply to relevant emails. Reputation rises above 50.
+- Even if some recipients don't engage, the overall trajectory is positive because the outreach is targeted and the engagement rate (5-25% reply rate for quality cold email) far exceeds the threshold for reputation gain.
+- The sender never encounters the gate.
+
+A transactional email system (order confirmations, password resets):
+
+- Sends to opted-in recipients who actively engage. Reputation quickly reaches 80+.
+- Near-zero spam complaints. The gate never activates.
+
+A marketing newsletter:
+
+- Sends to subscribers who opted in. Engagement signals (opens, clicks) are positive.
+- If some subscribers stop engaging, the worst case is a drift toward 50 -- which still means no gate.
+- Only if the newsletter generates significant spam complaints does the gate appear, at which point the operator has a signal to fix their list hygiene.
+
+### 3.5 The Cost Asymmetry
+
+This is the core economic argument:
+
+| Actor | Messages/day | Cost at score 45 ($0.01) | Cost at score 30 ($1.00) |
+|-------|-------------|-------------------------|-------------------------|
+| Spammer | 10,000,000 | $100,000/day | $10,000,000/day |
+| B2B sales rep | 50 | $0.50/day | $50/day |
+| Newsletter (100K subs) | 100,000 | Never gated | Never gated |
+
+The spammer cannot sustain even the $0.01 tier at scale. The sales rep can absorb the $1.00 tier without noticing. The newsletter never encounters the gate because its recipients opted in and engage.
+
+This is not a bug -- it is the entire point. Economic friction that scales with volume and inversely with engagement is the precise mechanism that distinguishes spam from legitimate email.
+
+---
+
+## 4. Game Theory
+
+### 4.1 The Spammer's Decision Tree
+
+A rational spammer faces the following:
+
+1. **Option A: New identity, free first message.** This works exactly once. If the spammer needs N successful deliveries and creates N identities, they get N first messages. But each identity's second message requires payment at score <50 (because the first message generated negative feedback). The marginal cost of the (N+1)th message is no longer zero -- it is the cost of creating a new identity *and* burning the free first message with no follow-up. The ROI calculation now includes identity creation cost per message, which at scale approaches the same economics as the payment gate.
+
+2. **Option B: Pay through the gate.** At score 45, the cost is $0.01/message. For a campaign with a one-in-a-million success rate, the spammer needs approximately 1,000,000 messages to generate one response. Cost: $10,000 per response. If the spam-advertised product generates less than $10,000 per sale, the campaign is unprofitable. And this is at the *most favorable* gated score. At score 30, the break-even requires $1,000,000 per sale. At score 10, $500,000,000 per sale.
+
+3. **Option C: Move to softer targets.** Domains that don't implement reputation gating remain available at near-zero cost. This is the rational choice, and it creates a network effect: as more domains adopt gating, the pool of soft targets shrinks, and the system's value increases for each participating domain.
+
+### 4.2 The Recipient's Incentive
+
+The recipient's domain operator receives payment directly from gated senders. This creates a positive incentive to deploy the system: it converts a cost center (spam filtering) into a modest revenue stream. Critically, the incentive aligns with the goal -- the operator is paid *because* they are blocking spam, not *despite* it.
+
+### 4.3 Nash Equilibrium
+
+In the steady state:
+
+- Spammers send one free message per identity and don't pay the gate (rational if cost > expected revenue per message)
+- Legitimate senders maintain reputation above the gate threshold through normal engagement
+- Domain operators collect payment from the occasional gated sender who values delivery enough to pay (e.g., a sales team whose reputation temporarily dipped)
+- The volume of gated-and-paid messages is tiny compared to total email volume, but each one represents a genuine economic signal
+
+This is stable. No party has an incentive to deviate.
+
+---
+
+## 5. Comparison with HTTP 402
+
+HTTP/1.1 (RFC 2616, 1999) reserved status code 402 for "Payment Required" but never defined its semantics. Twenty-seven years later, it remains unused in any standard. The concept of a protocol-level payment signal for content delivery was anticipated but never implemented.
+
+SMTP's situation is different: the infrastructure for temporary rejection (450 responses) and human-readable rejection text with URLs already exists and is widely deployed. Google, Microsoft, and Yahoo routinely embed URLs in SMTP rejection messages pointing to postmaster documentation and appeal forms. The payment gate reuses this exact mechanism -- the only novel element is that the URL leads to a payment endpoint rather than a troubleshooting page.
+
+The SMTP payment gate is, in effect, the realization of HTTP 402's original vision -- but in a protocol where the economics are more severe (the externality ratio is 100:1) and the mechanism more natural (temporary rejection is a standard SMTP operation).
+
+---
+
+## 6. Implementation
+
+A complete reference implementation is available at `github.com/dbryar/cloud-smtp` under the Apache 2.0 license. The implementation includes:
+
+- **Reputation engine** with per-sender, per-domain, per-IP, and composite scoring
+- **Payment gate** with pluggable payment adapters (mock adapter included; Web3, Stripe, Lightning adapters planned)
+- **Trust scorer** with five weighted signals
+- **Rule engine** for per-mailbox policy customization
+- **SMTP server** with filter hooks at MAIL FROM and RCPT TO
+- **Feedback processor** for post-delivery reputation updates
+- **Lazy decay** with configurable half-life and weekly compaction
+
+The server compiles to a single Go binary, requires PostgreSQL for reputation state, and can be deployed in front of any mail store via HTTP delivery webhook.
+
+---
+
+## 7. Deployment Path
+
+### 7.1 Phase 1: Single-Domain Deployment
+
+Any domain can deploy cloud-smtp as its MX server today. No coordination with other domains is required. The domain immediately benefits from reputation-gated ingress control. This is the minimum viable deployment.
+
+### 7.2 Phase 2: Reputation Federation (Future)
+
+Domains that deploy cloud-smtp could optionally share reputation signals, creating a distributed reputation network without a centralized authority. A sender with good reputation at one domain could carry that reputation to others. The protocol for this is not yet specified but the data model supports it (composite scores keyed on MTA domain + sender domain).
+
+### 7.3 Phase 3: IETF Standardization
+
+An Internet-Draft proposing an SMTP extension keyword (`ECONFRI`) for advertising economic ingress control capability accompanies this whitepaper. Standardization would enable MTA software to programmatically detect and interact with payment gates, rather than relying on human parsing of rejection text URLs.
+
+---
+
+## 8. Objections and Responses
+
+### "This is a paywall on email."
+
+No. First contact is free. Payment is triggered only by the sender's own bad behavior. A sender who sends wanted email never encounters the gate. This is closer to a traffic fine than a toll booth -- you only pay if you break the rules.
+
+### "Spammers will just create infinite identities."
+
+Each identity gets one free message. Creating N identities to send N messages has a cost (domain registration, DNS setup, DKIM key generation). This cost is non-zero and grows linearly with volume. More importantly, each identity's first message that generates negative feedback gates all subsequent messages from that identity. The spammer gets one shot per identity, not a sustained campaign.
+
+### "This favors rich senders."
+
+The cost at $0.01/message is accessible to any legitimate sender. At $1/message, it is still trivial for B2B outreach ($464 per closed deal at industry-average conversion rates). The convex curve is designed so that the first tier of friction is negligible for anyone with a genuine reason to send, while the upper tiers are prohibitive for bulk abuse.
+
+### "What about mailing lists and forwarded email?"
+
+Mailing lists send to opted-in subscribers who engage. Their reputation stays above 50. Forwarded email preserves the original sender's authentication (with ARC, RFC 8617); the forwarder's reputation is not affected.
+
+### "This breaks SMTP universality."
+
+SMTP universality was already broken. Major providers reject email based on IP reputation, DNSBL presence, content heuristics, and proprietary sender scores. Google alone blocks billions of messages per day based on opaque criteria. This system makes the criteria transparent and the remedy actionable: pay the stated cost and your message will be evaluated on its merits.
+
+---
+
+## 9. Conclusion
+
+Every prior attempt to impose economic friction on email has failed because it either punished legitimate senders equally (proof-of-work, flat postage), required a centralized intermediary (Goodmail, Bonded Sender), or could be amortized by specialized hardware (all PoW schemes).
+
+Payment-to-receive solves all three:
+
+- **Asymmetric cost.** Zero for senders with good reputation. Convex for senders with bad reputation. Legitimate volume senders are never affected.
+- **Decentralized.** Each domain is sovereign. No intermediary, no certification authority, no coordination required.
+- **Cannot be amortized.** The cost is denominated in currency, not computation. GPUs and botnets cannot generate payment.
+
+The system is compatible with existing SMTP infrastructure, deployable today on a per-domain basis without coordination, and economically aligned so that the party harmed by spam (the recipient's domain) is the party that receives payment.
+
+Spam is not a technical problem. It is an economic problem. This paper proposes an economic solution.
+
+---
+
+## References
+
+1. Back, A. (1997). "Hashcash." Announced on the cypherpunks mailing list, May 1997. Technical paper: "Hashcash -- A Denial of Service Counter-Measure" (2002).
+
+2. Dwork, C. and Naor, M. (1992). "Pricing via Processing or Combatting Junk Mail." CRYPTO '92, Lecture Notes in Computer Science, vol. 740, pp. 139-147, Springer.
+
+3. Joseph, K. and Thevaranjan, A. (2008). "Investigating pricing solutions to combat spam: Postage stamp and bonded senders." Journal of Interactive Marketing, Vol. 22, No. 1, pp. 21-35.
+
+4. Rao, J.M. and Reiley, D.H. (2012). "The Economics of Spam." Journal of Economic Perspectives, Vol. 26, No. 3, pp. 87-110.
+
+5. Klensin, J. (2008). "Simple Mail Transfer Protocol." RFC 5321.
+
+6. Crocker, D., Hansen, T., and Kucherawy, M. (2011). "DomainKeys Identified Mail (DKIM) Signatures." RFC 6376.
+
+7. Kitterman, S. (2014). "Sender Policy Framework (SPF) for Authorizing Use of Domains in Email, Version 1." RFC 7208.
+
+8. Kucherawy, M. and Zwicky, E. (2015). "Domain-based Message Authentication, Reporting, and Conformance (DMARC)." RFC 7489.
+
+9. Vaudreuil, G. (2003). "Enhanced Mail System Status Codes." RFC 3463.
+
+10. Kruithof, W. (2005). "Spam reducing protocol." Internet-Draft draft-kruithof-spam-reducing-03.
+
+11. Malamud, C. (2004). "A No Soliciting Simple Mail Transfer Protocol (SMTP) Service Extension." RFC 3865.
+
+12. Fielding, R. et al. (1999). "Hypertext Transfer Protocol -- HTTP/1.1." RFC 2616.
+
+13. Fielding, R., Nottingham, M., and Reschke, J. (2022). "HTTP Semantics." RFC 9110.

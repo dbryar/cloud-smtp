@@ -9,7 +9,7 @@ cloud-smtp is an inbound SMTP server that evaluates sender reputation in real ti
 ### Key Features
 
 - **Reputation Engine** — Tracks sender, domain, IP, and composite scores with asymmetric dynamics (linear gain, convex loss)
-- **Payment Gate** — Low-reputation senders receive an HTTP 402 challenge; payment raises their score
+- **Payment Gate** — Low-reputation senders receive an HTTP 402 challenge; payment permits a single message to transit the payment gate
 - **Trust Scoring** — Weighted 5-signal scorer (IP, domain, authentication, sender history, user override)
 - **Rule Engine** — Configurable rules with triggers (from_contains, domain_equals, score_below, etc.)
 - **SMTP Filters** — DNSBL checking, IP rate limiting, SPF validation, greylisting
@@ -60,6 +60,12 @@ TCP connection
       → FeedbackProcessor.ProcessOutcome() [async]
 ```
 
+## Documentation
+
+- **[Concept](docs/concept.md)** — Economic ingress control: the problem, the design, and how it works
+- **[Whitepaper](docs/whitepaper.md)** — Formal analysis comparing this approach to Hashcash, Goodmail, Bonded Sender, and all prior art
+- **[IETF Internet-Draft](docs/draft-bryar-econfri-smtp-00.md)** — Proposed SMTP extension (ECONFRI) for reputation-gated economic challenges
+
 ## Database
 
 cloud-smtp uses PostgreSQL for reputation and trust data. Run the migration:
@@ -72,4 +78,4 @@ Tables: `sender_scores`, `domain_scores`, `ip_scores`, `composite_scores`, `rule
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Apache 2.0 — see [LICENSE](LICENSE).
