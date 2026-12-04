@@ -63,7 +63,7 @@ Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 
 | R2 write, Queue send, Rate Limiting binding | ✅ All work from the email handler |
 | `setReject` reason reaches the sender's DSN | ✅ Cloudflare wraps it as `555 5.7.1 <reason>. <ref-id>`. Gmail kept 1,000 chars and Postfix kept 2,000, untruncated. At 4,000, Gmail still kept everything (so Cloudflare passed at least 4,000 untruncated), while Postfix cut the reply at exactly 2,048 chars including `555 5.7.1 ` (its default `line_length_limit`), dropping Cloudflare's ref-id. RFC 5321 caps reply lines at 512, so essentials stay first and short (~210 chars today) |
 | `forward()` to the legacy server | ✅ Delivered in ~12 s with our `X-` header. The sender's DKIM survives; Cloudflare applies SRS to the envelope sender, adds its own DKIM and an ARC seal (`cv=pass`). **But `forward()` does not retry a downstream 4xx**: it fails at once (`transient error (450)`), so a brief downstream hiccup must not become `setReject` |
-| Handler error → temporary failure? | ⏳ A thrown error (no `setReject`) did not bounce at Gmail; waiting to see Gmail retry. If confirmed, a "deny for retry" 4xx is possible after all, but it carries no reason text |
+| Handler error → temporary failure? | ✅ **Yes (undocumented).** When the email handler throws, the sender gets a temporary failure: Gmail retried the same message 6 min later (14:42:40, 14:48:43). The reply carries no text of ours. This reopens challenge-flow (option D) and makes greylisting possible again |
 | Spamhaus DQS over DoH | ⏸️ Needs a DQS key |
 
 ## Open Questions
@@ -80,6 +80,7 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 - 2026-12-04 (Round 2): Delivery chosen per domain. The goal is to move all mail hosting for many domains to the cloud and retire the self-hosted server.
 - 2026-12-04 (Round 2): Gate base price 0.0001 USD. Proposed first rail: x402 with USDC on Base (BSV ruled out as political).
 - 2026-12-04 (Round 2): Single-pipe token hash made unambiguous by barring `|` from `mta_domain` and `rcpt_to`. A test caught that a plain separator lets fields shift (Go's `||` had the same flaw).
+- 2026-12-04 (Round 3): A thrown email-handler error reaches the sender as a temporary failure and is retried (Gmail, 6 min). Undocumented, so it's a platform risk. challenge-flow reopened with option D.
 - 2026-12-04 (Round 3): Spikes confirmed client IP, auth results, mail-parser, R2/Queue/rate limiting and DSN reason delivery on live mail (Gmail, Postfix).
 - 2026-12-04 (Round 3): Spike domain is `opencall-api.com`. nexustech.com.au can't onboard Email Routing while its live MX points elsewhere, so it waits for shadow mode.
 - 2026-12-04 (Round 2): Phase 0 scaffold built. Go moved to `legacy/go/`; Wrangler via bun.
