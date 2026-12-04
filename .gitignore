@@ -14,3 +14,11 @@ Thumbs.db
 # Environment
 .env
 .env.local
+
+# Agent scratch
+.agent.work/
+
+# Rust / Workers build output
+/target/
+crates/*/build/
+.wrangler/
