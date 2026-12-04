@@ -3,8 +3,17 @@
 name = "edge-mail-pay"
 main = "build/index.js"
 compatibility_date = "2026-11-01"
-workers_dev = true    # serves 402 links until a custom domain is set
+workers_dev = false
 preview_urls = false
+
+# One canonical payment host, plus a pay.<domain> alias in every mail domain. Each alias is a
+# proxied CNAME to payments.nexustech.com.au; the zone route below runs this Worker for it.
+# Onboarding a mail domain = add its CNAME and a route here.
+routes = [
+  { pattern = "payments.nexustech.com.au", custom_domain = true },
+  { pattern = "pay.nexustech.com.au/*", zone_name = "nexustech.com.au" },
+  { pattern = "pay.opencall-api.com/*", zone_name = "opencall-api.com" },
+]
 
 [build]
 command = "cargo install -q worker-build@^0.9 && worker-build --release"

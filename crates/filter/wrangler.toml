@@ -10,7 +10,8 @@ preview_urls = false
 command = "cargo install -q worker-build@^0.9 && worker-build --release"
 
 [vars]
-PAY_BASE_URL = "https://edge-mail-pay.dbryar.workers.dev"   # custom domain later
+# 402 link host per recipient domain ({domain} = the recipient's domain); see pay/wrangler.toml.
+PAY_LINK_TEMPLATE = "https://pay.{domain}"
 SPIKE_MODE = "true"   # phase 1 spike; remove before shadow mode
 
 [[d1_databases]]

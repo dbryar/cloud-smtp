@@ -27,6 +27,28 @@ async fn email(message: ForwardableEmailMessage, env: Env, _ctx: Context) -> Res
         message.set_reject(NOT_ENABLED);
         return Ok(());
     }
+    // fwd@<domain>: forward spike. The destination is a secret (not in the public repo)
+    // and must be a verified Email Routing destination address.
+    if message.to().split('@').next() == Some("fwd") {
+        let dest = env.secret("FORWARD_TEST_TO").map(|s| s.to_string());
+        let result = match &dest {
+            Ok(d) => {
+                let headers = worker::Headers::new();
+                headers.set("X-Edge-Mail-Spike", "forwarded")?;
+                message
+                    .forward_with_headers(d, &headers.0)
+                    .await
+                    .map(|_| "ok".to_string())
+                    .unwrap_or_else(|e| format!("err {e:?}"))
+            }
+            Err(e) => format!("no FORWARD_TEST_TO secret: {e}"),
+        };
+        worker::console_log!("spike forward: {} -> {}", message.from(), result);
+        if result != "ok" {
+            message.set_reject("edge-mail spike: forward failed");
+        }
+        return Ok(());
+    }
     let reason = run_spike(&message, &env).await;
     message.set_reject(&reason);
     Ok(())
@@ -161,10 +183,12 @@ async fn run_spike(message: &ForwardableEmailMessage, env: &Env) -> String {
 
 /// The structured 402 the design proposes, optionally padded to `len<N>` characters.
 fn challenge_reason(env: &Env, token: &str, to: &str) -> String {
+    // Each mail domain has its own pay.<domain> alias for the shared payment Worker.
     let base = env
-        .var("PAY_BASE_URL")
+        .var("PAY_LINK_TEMPLATE")
         .map(|v| v.to_string())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .replace("{domain}", domain_of(to).unwrap_or_default());
     let price = gate::price(SPIKE_SCORE, &gate::CostConfig::default()).unwrap_or(1);
     let mut reason = format!(
         // Cloudflare prefixes its own "555 5.7.1", so no status code here.
