@@ -48,17 +48,22 @@ Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 
 ## Risk & Unknowns
 
 **High-risk items**:
-- **Live mail on the test zone** (🟠, Round 3). The spikes and shadow mode use `nexustech.com.au`, which is already on Cloudflare. Its MX reaches the legacy server today, and enabling Email Routing on the apex would repoint it. Proposal: run the phase 1 spikes on a subdomain (e.g. `edge.nexustech.com.au`, which Email Routing supports), so live mail is untouched until shadow mode is ready.
+- **Live mail on the test zone** (🟠, Round 3). The spikes and shadow mode use `nexustech.com.au`, which is already on Cloudflare. Its MX reaches the legacy server today, and enabling Email Routing on the apex would repoint it. Email Routing refuses to onboard a zone with non-Cloudflare MX records, so it can't run beside live mail. **Phase 1 spikes therefore run on `opencall-api.com`** (on Cloudflare, no prior MX, no live mail). Email Routing was enabled there on 2026-12-04, with the catch-all set to `edge-mail-filter`. Moving nexustech's live mail is deferred to shadow mode.
 - **No 4xx from Email Routing** (📚 documented). Any "deny for retry" is a permanent 5xx, so the sending MTA will not retry by itself. This drives challenge-flow.
 - **workers-rs is Beta** (📚). `mail-parser` on wasm32 is not yet confirmed. Phase 0 CI's wasm32 build is the first check.
 - **Forward destinations must be verified addresses** (📚). This limits the forward option in delivery.
 
-**Spikes needed** (phase 1):
-- [ ] `smtp.remote-ip` present in Authentication-Results on live mail
-- [ ] `mail-parser` and the email handler built for wasm32 under workers-rs
-- [ ] `setReject` reason text: how much of it reaches the sender in the bounce (length, characters, whether URLs survive)
-- [ ] `forward()` to the current server, which keeps its own MX at the home IP
-- [ ] Spamhaus DQS over DoH
+**Phase 1 spikes** (on `opencall-api.com`, 2026-12-04):
+
+| Spike | Result |
+|---|---|
+| `smtp.remote-ip` in Authentication-Results | ✅ Present for IPv4 and IPv6. Cloudflare quotes IPv6 values; the parser unquotes them |
+| SPF, DKIM, DMARC from the trusted header | ✅ Cloudflare emits two SPF clauses (`smtp.helo`, then `smtp.mailfrom`); the mail-from result is the one used |
+| `mail-parser` on wasm32 under workers-rs | ✅ Builds and parses headers: 17 ms CPU cold, 3–13 ms warm |
+| R2 write, Queue send, Rate Limiting binding | ✅ All work from the email handler |
+| `setReject` reason reaches the sender's DSN | ✅ Cloudflare wraps it as `555 5.7.1 <reason>. <ref-id>`. Gmail kept 1,000 chars and Postfix kept 2,000, untruncated. RFC 5321 caps reply lines at 512, so essentials stay first and short (~210 chars today) |
+| `forward()` to the legacy server | ⏸️ Not yet tested |
+| Spamhaus DQS over DoH | ⏸️ Needs a DQS key |
 
 ## Open Questions
 
@@ -74,7 +79,8 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 - 2026-12-04 (Round 2): Delivery chosen per domain. The goal is to move all mail hosting for many domains to the cloud and retire the self-hosted server.
 - 2026-12-04 (Round 2): Gate base price 0.0001 USD. Proposed first rail: x402 with USDC on Base (BSV ruled out as political).
 - 2026-12-04 (Round 2): Single-pipe token hash made unambiguous by barring `|` from `mta_domain` and `rcpt_to`. A test caught that a plain separator lets fields shift (Go's `||` had the same flaw).
-- 2026-12-04 (Round 3): Test domain is `nexustech.com.au` (on Cloudflare already), not `bryar.com.au`.
+- 2026-12-04 (Round 3): Spikes confirmed client IP, auth results, mail-parser, R2/Queue/rate limiting and DSN reason delivery on live mail (Gmail, Postfix).
+- 2026-12-04 (Round 3): Spike domain is `opencall-api.com`. nexustech.com.au can't onboard Email Routing while its live MX points elsewhere, so it waits for shadow mode.
 - 2026-12-04 (Round 2): Phase 0 scaffold built. Go moved to `legacy/go/`; Wrangler via bun.
 - 2026-12-04: Adopted CDS for the cloud-smtp redesign; workspace `docs/design/`.
 - 2026-12-04: Scope narrowed to gateway and filter; storage split out.

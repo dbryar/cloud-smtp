@@ -43,8 +43,11 @@ Once mail is accepted, cloud-smtp either **forwards it as an MTA** to another SM
 
 **Test domain is `nexustech.com.au`** (Round 3, owner). It is already on Cloudflare DNS, so no zone move is needed. Its MX points at a proxied hostname, and Cloudflare publishes the origin as `_dc-mx.<id>.nexustech.com.au` → the legacy server's public address. Enabling Email Routing on the apex would take over that MX, so:
 
-1. **Spikes (phase 1)** run on a subdomain such as `edge.nexustech.com.au`. Email Routing supports subdomains, and apex mail keeps flowing to the legacy server.
-2. **Shadow mode (phase 3)** switches the apex to Email Routing. Forward mode needs a verified destination whose MX is still the legacy server, e.g. a catch-all address on a sub-domain with its own MX → `LEGACY_MAIL_PUBLIC_HOST` (DNS only, not proxied).
+1. **Spikes (phase 1)** run on `opencall-api.com` instead (Round 3). Email Routing refuses to onboard a zone that still has non-Cloudflare MX records, so it can't run beside nexustech's live mail. opencall-api.com had no MX and no mail.
+2. **Shadow mode (phase 3)** switches nexustech.com.au to Email Routing. A DNS backup was taken on 2026-12-04 (local `.local/`, not committed); take a fresh one before the switch. Use the API token in `CLOUDFLARE_DNS_API_TOKEN_FILE`, because wrangler's OAuth has no DNS scope.
+   - Remove the apex MX (`nexustech.com.au` → the legacy server).
+   - `send.nexustech.com.au` MX → Amazon SES is a leftover; SES is no longer used, so it can be removed too, along with its SES TXT records.
+   - Traffic is low (a handful of inbound messages), which makes nexustech a low-risk first real domain. Forward mode needs a verified destination whose MX is still the legacy server, e.g. a catch-all address on a sub-domain with its own MX → `LEGACY_MAIL_PUBLIC_HOST` (DNS only, not proxied).
 
 ## Shadow mode (phase 3)
 

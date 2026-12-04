@@ -13,7 +13,10 @@ pub const CLOUDFLARE_AUTHSERV_ID: &str = "mx.cloudflare.net";
 /// Results taken from the trusted header. Missing methods stay `None`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct AuthResults {
+    /// SPF for the envelope sender (`smtp.mailfrom`), the result that matters.
     pub spf: Option<String>,
+    /// SPF for the HELO identity (`smtp.helo`), reported separately by Cloudflare.
+    pub spf_helo: Option<String>,
     pub dkim: Option<String>,
     pub dmarc: Option<String>,
     /// `smtp.remote-ip`: the client that connected to Cloudflare.
@@ -47,11 +50,12 @@ pub fn parse_trusted<S: AsRef<str>>(values_topmost_first: &[S]) -> Option<AuthRe
         };
         let result = result.to_ascii_lowercase();
         let props: Vec<(&str, &str)> = words.filter_map(|w| w.split_once('=')).collect();
+        // Values may be quoted (Cloudflare quotes IPv6 addresses); RFC 7601 allows it.
         let prop = |key: &str| {
             props
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(key))
-                .map(|(_, v)| v.to_string())
+                .map(|(_, v)| unquote(v).to_string())
         };
 
         // smtp.remote-ip may sit on any clause (Cloudflare puts it on the last one).
@@ -59,9 +63,15 @@ pub fn parse_trusted<S: AsRef<str>>(values_topmost_first: &[S]) -> Option<AuthRe
             out.remote_ip = prop("smtp.remote-ip");
         }
         match method.to_ascii_lowercase().as_str() {
-            "spf" if out.spf.is_none() => {
-                out.spf = Some(result);
-                out.spf_mailfrom = prop("smtp.mailfrom");
+            // Cloudflare emits one SPF clause per identity: smtp.helo and smtp.mailfrom.
+            // A clause without either is treated as the mail-from result.
+            "spf" => {
+                if prop("smtp.helo").is_some() && prop("smtp.mailfrom").is_none() {
+                    out.spf_helo.get_or_insert(result);
+                } else if out.spf.is_none() {
+                    out.spf = Some(result);
+                    out.spf_mailfrom = prop("smtp.mailfrom");
+                }
             }
             "dkim" if out.dkim.is_none() => {
                 out.dkim = Some(result);
@@ -75,6 +85,13 @@ pub fn parse_trusted<S: AsRef<str>>(values_topmost_first: &[S]) -> Option<AuthRe
         }
     }
     Some(out)
+}
+
+/// Strips one pair of surrounding double quotes.
+fn unquote(v: &str) -> &str {
+    v.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(v)
 }
 
 /// Joins folded header lines (CRLF or LF followed by whitespace) into one line.
@@ -113,6 +130,24 @@ mod tests {
         assert_eq!(r.spf_mailfrom.as_deref(), Some("a@example.com"));
         assert_eq!(r.dkim_domain.as_deref(), Some("example.com"));
         assert_eq!(r.dmarc_from.as_deref(), Some("example.com"));
+    }
+
+    /// Shape observed from live Gmail mail on 2026-12-04 (example values substituted):
+    /// a HELO SPF clause comes first, the mail-from clause second, IPv6 quoted.
+    const CF_LIVE: &str = "mx.cloudflare.net;\r\n\tdkim=pass header.d=example.com header.s=20260707 header.b=uPHIRRE6;\r\n\tdmarc=pass header.from=example.com policy.dmarc=none;\r\n\tspf=none (mx.cloudflare.net: no SPF records found for postmaster@mail.example.com) smtp.helo=mail.example.com;\r\n\tspf=pass (mx.cloudflare.net: domain of a@example.com designates 2001:db8::535 as permitted sender) smtp.mailfrom=a@example.com;\r\n\tarc=none smtp.remote-ip=\"2001:db8::535\"";
+
+    #[test]
+    fn mailfrom_spf_wins_over_helo_spf() {
+        let r = parse_trusted(&[CF_LIVE]).unwrap();
+        assert_eq!(r.spf.as_deref(), Some("pass"));
+        assert_eq!(r.spf_helo.as_deref(), Some("none"));
+        assert_eq!(r.spf_mailfrom.as_deref(), Some("a@example.com"));
+    }
+
+    #[test]
+    fn quoted_ipv6_is_unquoted() {
+        let r = parse_trusted(&[CF_LIVE]).unwrap();
+        assert_eq!(r.remote_ip.as_deref(), Some("2001:db8::535"));
     }
 
     #[test]

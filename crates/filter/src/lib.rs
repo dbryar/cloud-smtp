@@ -167,7 +167,8 @@ fn challenge_reason(env: &Env, token: &str, to: &str) -> String {
         .unwrap_or_default();
     let price = gate::price(SPIKE_SCORE, &gate::CostConfig::default()).unwrap_or(1);
     let mut reason = format!(
-        "5.7.1 ECONFRI 402 price={}.{:06} USD token={token} pay={base}/t/{token}",
+        // Cloudflare prefixes its own "555 5.7.1", so no status code here.
+        "ECONFRI 402 price={}.{:06} USD token={token} pay={base}/t/{token}",
         price / 1_000_000,
         price % 1_000_000
     );

@@ -31,8 +31,10 @@ This concept decides what happens to a sender scoring from 5 to under 50. In ECO
 **Structured reason (A and C)**: there are no custom SMTP headers on a reject, so the "payment header" has to live in the reason text. Proposal:
 
 ```
-5.7.1 ECONFRI 402 price=0.0043 USD token=<hex> pay=https://pay.example/t/<hex>
+ECONFRI 402 price=0.000252 USD token=<hex> pay=https://pay.example/t/<hex>
 ```
+
+**Spike result (2026-12-04):** Cloudflare sends this as `555 5.7.1 <reason>. <ref-id>`, so the reason must not carry its own status code, and a parser should match `ECONFRI 402` anywhere in the reply. Gmail (1,000 chars) and Postfix (2,000 chars) delivered it untruncated in the DSN. RFC 5321 limits reply lines to 512 octets, so price, token and link come first and stay short.
 
 An ECONFRI-aware MTA can parse it, pay and retry automatically. A human reads the URL in the DSN.
 
