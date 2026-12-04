@@ -35,7 +35,17 @@ The source doc named both a D1 database and an R2 bucket `MAIL` inside the same 
 | filter | `REP_DB`, `DIR_DB` | `MESSAGES` | `CONFIG`, `CACHE` | produce `DELIVER_QUEUE`, `FEEDBACK_QUEUE` | `TOKEN` (script_name = pay), `IP_LIMITER`, `SENDER_LIMITER`, Cron (compaction, expiry) |
 | pay | `REP_DB` | `MESSAGES` | `CONFIG` | produce `DELIVER_QUEUE` | defines `TOKEN` + migration tag `v1` |
 
-Vars: `PAY_BASE_URL`, `WALLET_ADDR`. Secrets: `SPAMHAUS_DQS_KEY`, payment adapter keys, `DELIVERY_API_TOKEN` (API mode).
+### Payment host (Round 3, owner)
+
+There is one canonical host, `payments.nexustech.com.au`, a Workers Custom Domain on `pay`. Every mail domain on Cloudflare also gets a `pay.<domain>` alias:
+- a **proxied CNAME** `pay.<domain>` → `payments.nexustech.com.au`, and
+- a **zone route** `pay.<domain>/*` → `edge-mail-pay` in `crates/pay/wrangler.toml`.
+
+The route runs the Worker before any origin, so the CNAME target only needs to exist for DNS. The filter builds each 402 link from `PAY_LINK_TEMPLATE = "https://pay.{domain}"`, using the recipient's domain, so a sender sees a link on the domain they wrote to. workers.dev is off for `pay`.
+
+**Onboarding a mail domain** therefore adds two things besides Email Routing: the `pay` CNAME (API token) and a route line in `pay`'s `wrangler.toml`. Domains whose DNS isn't on Cloudflare (e.g. bryar.com.au) can't have an alias, and would need a fallback link to `payments.nexustech.com.au`.
+
+Vars: `PAY_LINK_TEMPLATE`, `WALLET_ADDR`. Spike-only secret: `FORWARD_TEST_TO`. Secrets: `SPAMHAUS_DQS_KEY`, payment adapter keys, `DELIVERY_API_TOKEN` (API mode).
 
 The `FEEDBACK_QUEUE` consumer is open. It could be in filter (one Worker consumes its own queue), or the storage project could produce events into it. Phase 0 declares the producer only.
 

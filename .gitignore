@@ -22,3 +22,6 @@ Thumbs.db
 /target/
 crates/*/build/
 .wrangler/
+
+# Local-only backups and notes
+.local/

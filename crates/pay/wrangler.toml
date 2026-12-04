@@ -1,9 +1,19 @@
 # 402 payment Worker; owns the Token Durable Object that filter also binds.
 # Binding design: docs/design/concepts/worker-topology/README.md.
-# IDs below are placeholders until the resources are created (phase 1).
 name = "edge-mail-pay"
 main = "build/index.js"
 compatibility_date = "2026-11-01"
+workers_dev = false
+preview_urls = false
+
+# One canonical payment host, plus a pay.<domain> alias in every mail domain. Each alias is a
+# proxied CNAME to payments.nexustech.com.au; the zone route below runs this Worker for it.
+# Onboarding a mail domain = add its CNAME and a route here.
+routes = [
+  { pattern = "payments.nexustech.com.au", custom_domain = true },
+  { pattern = "pay.nexustech.com.au/*", zone_name = "nexustech.com.au" },
+  { pattern = "pay.opencall-api.com/*", zone_name = "opencall-api.com" },
+]
 
 [build]
 command = "cargo install -q worker-build@^0.9 && worker-build --release"
@@ -14,7 +24,7 @@ WALLET_ADDR = ""
 [[d1_databases]]
 binding = "REP_DB"
 database_name = "edge-mail-rep"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "3dde6802-5637-48c0-9c93-9b048e71f4e6"
 migrations_dir = "../../migrations/rep"
 
 [[r2_buckets]]
@@ -23,7 +33,7 @@ bucket_name = "edge-mail-messages"
 
 [[kv_namespaces]]
 binding = "CONFIG"
-id = "00000000000000000000000000000000"
+id = "55928d46282f40e78ea5618e002d4784"
 
 [[queues.producers]]
 binding = "DELIVER_QUEUE"
