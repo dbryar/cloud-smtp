@@ -1,29 +1,203 @@
 //! Email Worker for the edge-mail gateway.
 //!
-//! Phase 0 scaffold: no pipeline yet. Until phase 3 (shadow mode) every message is rejected
-//! with an explicit reason, so an accidental route to this Worker fails loudly instead of
-//! silently dropping mail. Pipeline design: `docs/design/concepts/filter-pipeline/README.md`.
+//! Phase 1 spike (`SPIKE_MODE = "true"`): exercises each platform assumption on live mail
+//! and logs the result, then rejects with a structured ECONFRI 402 reason so the bounce
+//! (DSN) can be inspected. Mail to `len<N>@…` pads the reason to N characters to find where
+//! senders truncate it. With `SPIKE_MODE` unset, every message is rejected as not enabled.
+//! Pipeline design: `docs/design/concepts/filter-pipeline/README.md`.
 
+use edge_mail_core::{auth, gate};
+use mail_parser::MessageParser;
+use serde::Serialize;
 use worker::{
-    Context, Env, ForwardableEmailMessage, Result, ScheduleContext, ScheduledEvent, event,
+    Context, Date, Env, ForwardableEmailMessage, Result, ScheduleContext, ScheduledEvent, event,
 };
 
 const NOT_ENABLED: &str = "5.3.2 edge-mail filter is not enabled yet";
+/// Score used to price the spike's 402 (just under the gate: cheapest tier).
+const SPIKE_SCORE: f64 = 45.0;
 
 #[event(email)]
-async fn email(message: ForwardableEmailMessage, _env: Env, _ctx: Context) -> Result<()> {
-    worker::console_log!(
-        "filter scaffold: rejecting {} -> {} ({} bytes)",
-        message.from(),
-        message.to(),
-        message.raw_size()
-    );
-    message.set_reject(NOT_ENABLED);
+async fn email(message: ForwardableEmailMessage, env: Env, _ctx: Context) -> Result<()> {
+    let spike = env
+        .var("SPIKE_MODE")
+        .map(|v| v.to_string() == "true")
+        .unwrap_or(false);
+    if !spike {
+        message.set_reject(NOT_ENABLED);
+        return Ok(());
+    }
+    let reason = run_spike(&message, &env).await;
+    message.set_reject(&reason);
     Ok(())
+}
+
+#[derive(Serialize)]
+struct SpikeReport<'a> {
+    from: String,
+    to: String,
+    raw_size: f64,
+    parsed: bool,
+    subject: Option<&'a str>,
+    message_id: Option<&'a str>,
+    auth_results_count: usize,
+    auth_results_topmost: Option<&'a str>,
+    trusted: Option<auth::AuthResults>,
+    received_count: usize,
+    r2_put: String,
+    queue_send: String,
+    rate_limit: String,
+    mta_domain: String,
+    reason_len: usize,
+}
+
+async fn run_spike(message: &ForwardableEmailMessage, env: &Env) -> String {
+    let from = message.from();
+    let to = message.to();
+    let raw = match message.raw_bytes().await {
+        Ok(r) => r,
+        Err(e) => {
+            worker::console_error!("spike: raw read failed: {e}");
+            return NOT_ENABLED.to_string();
+        }
+    };
+
+    // mail-parser on wasm32: headers only, the body is never read here.
+    let parsed = MessageParser::default().parse_headers(&raw);
+    let ar_values: Vec<String> = parsed
+        .as_ref()
+        .map(|m| {
+            m.headers()
+                .all("Authentication-Results")
+                .map(|h| String::from_utf8_lossy(h.raw_value()).into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let trusted = auth::parse_trusted(&ar_values);
+    let received_count = parsed
+        .as_ref()
+        .map_or(0, |m| m.headers().all("Received").count());
+
+    // Identity for the token: DKIM d=, else SPF mailfrom domain, else envelope domain.
+    let mta_domain = trusted
+        .as_ref()
+        .and_then(|t| t.dkim_domain.clone())
+        .or_else(|| {
+            trusted.as_ref().and_then(|t| {
+                t.spf_mailfrom
+                    .as_deref()
+                    .and_then(domain_of)
+                    .map(str::to_string)
+            })
+        })
+        .or_else(|| domain_of(&from).map(str::to_string))
+        .unwrap_or_default();
+
+    let token = gate::token_hash(&mta_domain, &from, &to).unwrap_or_default();
+    let key = format!(
+        "spike/{}-{}.eml",
+        Date::now().as_millis(),
+        &token[..token.len().min(12)]
+    );
+
+    let r2_put = match env.bucket("MESSAGES") {
+        Ok(b) => match b.put(&key, raw.clone()).execute().await {
+            Ok(_) => format!("ok {key}"),
+            Err(e) => format!("err {e}"),
+        },
+        Err(e) => format!("no binding: {e}"),
+    };
+
+    let queue_send = match env.queue("DELIVER_QUEUE") {
+        Ok(q) => {
+            let body = serde_json::json!({
+                "v": 1, "spike": true, "from": from, "to": to,
+                "rawSize": message.raw_size(), "rawKey": key,
+            });
+            match q.send(body).await {
+                Ok(()) => "ok".to_string(),
+                Err(e) => format!("err {e}"),
+            }
+        }
+        Err(e) => format!("no binding: {e}"),
+    };
+
+    let limiter_key = trusted
+        .as_ref()
+        .and_then(|t| t.remote_ip.clone())
+        .unwrap_or_else(|| from.clone());
+    let rate_limit = match env.rate_limiter("IP_LIMITER") {
+        Ok(l) => match l.limit(limiter_key.clone()).await {
+            Ok(o) => format!("key={limiter_key} success={}", o.success),
+            Err(e) => format!("err {e}"),
+        },
+        Err(e) => format!("no binding: {e}"),
+    };
+
+    let reason = challenge_reason(env, &token, &to);
+    let report = SpikeReport {
+        from: from.clone(),
+        to: to.clone(),
+        raw_size: message.raw_size(),
+        parsed: parsed.is_some(),
+        subject: parsed.as_ref().and_then(|m| m.subject()),
+        message_id: parsed.as_ref().and_then(|m| m.message_id()),
+        auth_results_count: ar_values.len(),
+        auth_results_topmost: ar_values.first().map(String::as_str),
+        trusted,
+        received_count,
+        r2_put,
+        queue_send,
+        rate_limit,
+        mta_domain,
+        reason_len: reason.len(),
+    };
+    worker::console_log!(
+        "spike report: {}",
+        serde_json::to_string(&report).unwrap_or_default()
+    );
+    reason
+}
+
+/// The structured 402 the design proposes, optionally padded to `len<N>` characters.
+fn challenge_reason(env: &Env, token: &str, to: &str) -> String {
+    let base = env
+        .var("PAY_BASE_URL")
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let price = gate::price(SPIKE_SCORE, &gate::CostConfig::default()).unwrap_or(1);
+    let mut reason = format!(
+        "5.7.1 ECONFRI 402 price={}.{:06} USD token={token} pay={base}/t/{token}",
+        price / 1_000_000,
+        price % 1_000_000
+    );
+    let target = to
+        .split('@')
+        .next()
+        .and_then(|local| local.strip_prefix("len"))
+        .and_then(|n| n.parse::<usize>().ok())
+        .map(|n| n.min(4096));
+    if let Some(n) = target.filter(|&n| reason.len() + 5 < n) {
+        reason.push_str(" pad=");
+        // Numbered padding (each mark is its own offset) shows exactly where a bounce cuts
+        // the text off. Every mark adds 5 bytes, so the loop ends.
+        while reason.len() < n {
+            reason.push_str(&format!("{:04}.", reason.len()));
+        }
+        reason.truncate(n);
+    }
+    reason
+}
+
+fn domain_of(address: &str) -> Option<&str> {
+    address
+        .rsplit_once('@')
+        .map(|(_, d)| d.trim_end_matches('>'))
+        .filter(|d| !d.is_empty())
 }
 
 /// Cron: weekly score compaction, and expiry of held mail and tokens (phase 3+).
 #[event(scheduled)]
 async fn scheduled(event: ScheduledEvent, _env: Env, _ctx: ScheduleContext) {
-    worker::console_log!("filter scaffold: cron {} not implemented", event.cron());
+    worker::console_log!("filter: cron {} not implemented", event.cron());
 }

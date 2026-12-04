@@ -1,9 +1,10 @@
 # 402 payment Worker; owns the Token Durable Object that filter also binds.
 # Binding design: docs/design/concepts/worker-topology/README.md.
-# IDs below are placeholders until the resources are created (phase 1).
 name = "edge-mail-pay"
 main = "build/index.js"
 compatibility_date = "2026-11-01"
+workers_dev = true    # serves 402 links until a custom domain is set
+preview_urls = false
 
 [build]
 command = "cargo install -q worker-build@^0.9 && worker-build --release"
@@ -14,7 +15,7 @@ WALLET_ADDR = ""
 [[d1_databases]]
 binding = "REP_DB"
 database_name = "edge-mail-rep"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "3dde6802-5637-48c0-9c93-9b048e71f4e6"
 migrations_dir = "../../migrations/rep"
 
 [[r2_buckets]]
@@ -23,7 +24,7 @@ bucket_name = "edge-mail-messages"
 
 [[kv_namespaces]]
 binding = "CONFIG"
-id = "00000000000000000000000000000000"
+id = "55928d46282f40e78ea5618e002d4784"
 
 [[queues.producers]]
 binding = "DELIVER_QUEUE"

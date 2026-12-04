@@ -14,6 +14,8 @@ crate-type = ["cdylib", "rlib"]
 worker = { workspace = true, features = ["d1", "queue"] }
 serde.workspace = true
 serde_json.workspace = true
+mail-parser.workspace = true
+edge-mail-core = { path = "../core" }
 
 [lints]
 workspace = true
