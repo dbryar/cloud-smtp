@@ -1,0 +1,19 @@
+[package]
+name = "edge-mail-filter"
+description = "Email Worker: scores inbound mail, gates with 402, rejects or delivers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+worker = { workspace = true, features = ["d1", "queue"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

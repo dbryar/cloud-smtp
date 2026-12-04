@@ -1,81 +1,50 @@
 # cloud-smtp
 
-A standalone, reputation-aware SMTP gateway with economic ingress control.
+A reputation-aware inbound mail gateway with economic ingress control, running in Rust on Cloudflare Workers.
 
-## Overview
+> **Status: rewrite in progress.** The original Go SMTP server is in [`legacy/go/`](legacy/go/) and is no longer built or maintained. The Rust rewrite is at phase 0 (scaffold). The design lives in [`docs/design/`](docs/design/STATUS.md).
 
-cloud-smtp is an inbound SMTP server that evaluates sender reputation in real time and optionally challenges low-reputation senders with a payment gate. It is designed to be deployed as a standalone service in front of any mail store.
+## What it does
 
-### Key Features
+cloud-smtp is the gateway and the filter, nothing more. Cloudflare Email Routing hands each inbound message to the `filter` Worker, which decides:
 
-- **Reputation Engine** — Tracks sender, domain, IP, and composite scores with asymmetric dynamics (linear gain, convex loss)
-- **Payment Gate** — Low-reputation senders receive an HTTP 402 challenge; payment permits a single message to transit the payment gate
-- **Trust Scoring** — Weighted 5-signal scorer (IP, domain, authentication, sender history, user override)
-- **Rule Engine** — Configurable rules with triggers (from_contains, domain_equals, score_below, etc.)
-- **SMTP Filters** — DNSBL checking, IP rate limiting, SPF validation, greylisting
-- **Pluggable Delivery** — Forwards accepted messages via HTTP to any backend (e.g. `v1:mail.ingest`)
-- **Pluggable Recipients** — Static map, direct DB query, or API callback for recipient validation
-- **Lazy Decay** — Scores decay toward neutral (50) with a 90-day half-life; bad actors don't decay upward
+- **Accept**: score 50 or more, or a paid token. Delivery is set per domain: forward to another SMTP server as an MTA, or call an API (e.g. a storage Worker).
+- **Challenge (402)**: score 5 to under 50. The message is rejected with a machine-readable payment signal and a held copy is kept (at most 7 days). Paying releases the held copy. Prices are microtransactions; the barrier is the willingness to pay.
+- **Reject**: score under 5, or unknown recipient, with the same generic text for both.
 
-## Quick Start
+Mail storage (threading, de-duplicated objects, folders) is a separate project.
+
+## Layout
+
+```
+crates/core      pure Rust: scoring, gate pricing, payment tokens (native tests)
+crates/filter    Email Worker
+crates/pay       402 payment Worker + Token Durable Object
+migrations/rep   D1: reputation, rules, feedback, payment receipts
+migrations/dir   D1: domains, addresses, aliases, allow/block lists
+docs/design      CDS design workspace (STATUS.md is the entry point)
+legacy/go        original Go implementation (dead, reference only)
+```
+
+## Develop
+
+Needs a stable Rust toolchain with the `wasm32-unknown-unknown` target, and [bun](https://bun.sh) for Wrangler.
 
 ```bash
-# Build
-go build ./cmd/cloud-smtp
-
-# Run with config file
-MAILLESS_SMTP_CONFIG=config/smtp.json ./cloud-smtp
-
-# Run with environment variables
-DATABASE_URL=postgres://... MAILLESS_DOMAIN=mx.example.com ./cloud-smtp
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cd crates/filter && bunx wrangler deploy --dry-run   # same for crates/pay
 ```
 
-## Configuration
-
-See `config/smtp.json` for a full example configuration. Key sections:
-
-- `server` — Listen address, domain, TLS certificates
-- `domains` — Accepted recipient domains
-- `recipients` — Recipient validation backends (static, db, api)
-- `delivery` — Where to forward accepted messages
-- `database` — PostgreSQL connection for reputation/trust data
-- `filters` — Rate limiting, DNSBL zones, greylisting
-- `trust` — Weight configuration for trust scoring signals
-- `gate` — Payment gate settings (threshold, reject floor, wallet address)
-
-## Architecture
-
-```
-TCP connection
-  → smtp.Server (EHLO/MAIL/RCPT/DATA/STARTTLS)
-      → Filter.Check() at MAIL FROM [IP rate limiter]
-      → RCPTFilter.CheckRCPT() at RCPT TO [reputation gate]
-      → RecipientValidator.ValidateRecipient()
-      → DATA collection
-  → smtpd.InboundHandler
-      → ParseEmail()
-      → trust.Scorer.Calculate()
-      → trust.RuleEngine.Evaluate()
-      → DeliveryBackend.Deliver()
-      → FeedbackProcessor.ProcessOutcome() [async]
-```
+Resource IDs in the `wrangler.toml` files are placeholders until the resources are created.
 
 ## Documentation
 
-- **[Concept](docs/concept.md)** — Economic ingress control: the problem, the design, and how it works
-- **[Whitepaper](docs/whitepaper.md)** — Formal analysis comparing this approach to Hashcash, Goodmail, Bonded Sender, and all prior art
-- **[IETF Internet-Draft](docs/draft-bryar-econfri-smtp-00.md)** — Proposed SMTP extension (ECONFRI) for reputation-gated economic challenges
-
-## Database
-
-cloud-smtp uses PostgreSQL for reputation and trust data. Run the migration:
-
-```bash
-psql $DATABASE_URL < db/migrations/001_smtp_tables.up.sql
-```
-
-Tables: `sender_scores`, `domain_scores`, `ip_scores`, `composite_scores`, `rules`, `dnsbl_cache`, `waf_blocklist`, `payment_gate_tokens`, `feedback_events`.
+- **[Design status](docs/design/STATUS.md)**: the current design, decisions and open questions
+- **[Concept](docs/concept.md)**: economic ingress control (the problem, the design, how it works)
+- **[Whitepaper](docs/whitepaper.md)**: formal analysis against Hashcash, Goodmail, Bonded Sender and other prior art
+- **[IETF Internet-Draft](docs/draft-bryar-econfri-smtp-00.md)**: the ECONFRI SMTP extension. Not yet updated for the Email Routing profile (phase 8)
 
 ## License
 
-Apache 2.0 — see [LICENSE](LICENSE).
+Apache 2.0. See [LICENSE](LICENSE).

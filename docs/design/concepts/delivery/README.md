@@ -1,0 +1,56 @@
+# delivery
+
+**Level**: 🛣️ Highway · **Complexity**: 🟧 Complex · **Status**: 🟠 Evolving (Round 2) · **Phases**: 1–3
+
+> **Round 2 decision (owner, 2026-12-04): delivery mode is chosen per domain** (`DIR_DB.domains.delivery_mode`). **Strategic goal:** move SMTP and mail hosting for many domains entirely to the cloud and retire the self-hosted server (hardware failures, constant upkeep), without paying commercial per-domain hosting. So **API → storage Worker is the end state**. **Forward → the legacy server is a migration path only** (shadow mode and per-domain cutover), and is removed once the last domain moves. Design choices should favour many domains at near-zero marginal cost: one catch-all route per zone, no per-domain Workers, and per-domain config only as `DIR_DB` rows.
+**Last Updated**: 2026-12-04
+
+## TL;DR
+
+Once mail is accepted, cloud-smtp either **forwards it as an MTA** to another SMTP server, or **accepts it and calls an API**. Storage is not cloud-smtp's job. The mode is set per domain in `DIR_DB.domains`. The API message follows Cloudflare's Email Workers message shape, not Go's `DeliveryEnvelope`.
+
+## Modes
+
+| | Forward (MTA) | API |
+|---|---|---|
+| Mechanism | `message.forward(rcpt, headers)` from the email handler | Raw message to R2 `stage/`, message on `DELIVER_QUEUE`, consumer POSTs to the target |
+| Target today | Legacy server (`LEGACY_MAIL_PUBLIC_HOST` in `.env`; `nexustech.com.au` MX reaches it via Cloudflare's `_dc-mx` origin record) | Future storage Worker (service binding or HTTPS) |
+| Constraint | Destinations must be **verified addresses** in Email Routing; the target needs a hostname whose MX is not Cloudflare | Raw size up to 25 MiB goes via R2, not the queue body (128 KB limit) |
+| Adds | `X-Edge-Mail-Verdict` / `-Score` headers (forward allows adding `X-` headers) | Verdict and score in the message body |
+| Retries | Cloudflare's | Queue retries, then a dead-letter queue |
+
+### API message (follows `ForwardableEmailMessage`)
+
+```json
+{
+  "v": 1,
+  "from": "sender@example.net",
+  "to": "dan@nexustech.com.au",
+  "rawSize": 48213,
+  "rawKey": "stage/2026/12/04/<uuid>.eml",
+  "headers": { "message-id": "<...>", "subject": "...", "date": "..." },
+  "receivedAt": 1764842400,
+  "verdict": { "action": "accept", "released": false, "score": 63.5, "level": "trusted",
+               "auth": { "spf": "pass", "dkim": "pass", "dmarc": "pass", "remoteIp": "203.0.113.7", "dkimKeyFp": "sha256:..." },
+               "signals": [ { "name": "ip_reputation", "weight": 0.2, "value": 70 } ],
+               "rule": { "id": "r_123", "action": "tag", "params": { "tag": "Receipts" } } }
+}
+```
+
+`from`, `to`, `rawSize`, `headers` take Cloudflare's names. Everything the gateway adds sits under `verdict`. There is one message per recipient. The consumer is idempotent on `rawKey`.
+
+## Test domain (Round 3)
+
+**Test domain is `nexustech.com.au`** (Round 3, owner). It is already on Cloudflare DNS, so no zone move is needed. Its MX points at a proxied hostname, and Cloudflare publishes the origin as `_dc-mx.<id>.nexustech.com.au` → the legacy server's public address. Enabling Email Routing on the apex would take over that MX, so:
+
+1. **Spikes (phase 1)** run on a subdomain such as `edge.nexustech.com.au`. Email Routing supports subdomains, and apex mail keeps flowing to the legacy server.
+2. **Shadow mode (phase 3)** switches the apex to Email Routing. Forward mode needs a verified destination whose MX is still the legacy server, e.g. a catch-all address on a sub-domain with its own MX → `LEGACY_MAIL_PUBLIC_HOST` (DNS only, not proxied).
+
+## Shadow mode (phase 3)
+
+Forward everything to the current server whatever the verdict, adding headers that record what the verdict *would* have been. This needs forward mode working first.
+
+## Open Questions
+- ✅ Downstream is chosen per domain (Round 2).
+- ⏸️ How do we verify forward destinations at scale? Verification is per address, so a catch-all on a sub-domain or separate domain may be needed. Spike.
+- ⏸️ Does the forward path keep DKIM valid? Cloudflare adds ARC; the downstream must trust it.

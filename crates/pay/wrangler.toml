@@ -1,0 +1,43 @@
+# 402 payment Worker; owns the Token Durable Object that filter also binds.
+# Binding design: docs/design/concepts/worker-topology/README.md.
+# IDs below are placeholders until the resources are created (phase 1).
+name = "edge-mail-pay"
+main = "build/index.js"
+compatibility_date = "2026-11-01"
+
+[build]
+command = "cargo install -q worker-build@^0.9 && worker-build --release"
+
+[vars]
+WALLET_ADDR = ""
+
+[[d1_databases]]
+binding = "REP_DB"
+database_name = "edge-mail-rep"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "../../migrations/rep"
+
+[[r2_buckets]]
+binding = "MESSAGES"
+bucket_name = "edge-mail-messages"
+
+[[kv_namespaces]]
+binding = "CONFIG"
+id = "00000000000000000000000000000000"
+
+[[queues.producers]]
+binding = "DELIVER_QUEUE"
+queue = "edge-mail-deliver"
+
+[[durable_objects.bindings]]
+name = "TOKEN"
+class_name = "Token"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Token"]
+
+[observability]
+enabled = true
+
+# Secrets (wrangler secret put): payment adapter keys (x402 facilitator)

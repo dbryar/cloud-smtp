@@ -1,0 +1,81 @@
+# cloud-smtp (Edge Mail gateway) — Design Status
+
+**Current Round**: Round 2 — owner decisions applied; Phase 0 scaffold built
+**Last Updated**: 2026-12-04
+**Source**: "Edge Mail: Rust-on-Workers Redesign of cloud-smtp", rev 37 (https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq), archived in [archive/](archive/edge-mail-design-doc-rev37.txt), with the owner's answers of 2026-12-04 applied on top.
+
+## Scope
+
+cloud-smtp is **the gateway and the filter only**. It receives mail through Cloudflare Email Routing, decides whether to accept it, charge for it (402) or reject it, and then delivers it. Delivery means one of two things: forwarding to another SMTP server as an MTA, or accepting the mail and calling an API.
+
+Storage moves to a **separate storage Worker or project**, outside this repo. That covers hashed objects, stripping to new text, threading, tags, mail-api, the IMAP bridge, import and sign-in. Those sections of the source doc are out of scope here. They are kept in the archive for the storage project.
+
+All Go code is treated as dead. It moves to `legacy/go/` as reading material only: no Go CI and no requirement to match it test for test.
+
+## Design Coverage Matrix
+
+| Concept | Phase | Level | Complexity | Round 1 | Status | Risk | Ready? | Notes |
+|---|---|---|---|---|---|---|---|---|
+| [repo-scaffold](concepts/repo-scaffold/README.md) | 0 | 🔧 Plumbing | 🟦 Simple | ✅ | 🟡 Stable | ✅ None | ✅ Built | Phase 0 done: tests, clippy, wasm32 and `wrangler deploy --dry-run` pass for filter and pay |
+| [worker-topology](concepts/worker-topology/README.md) | 0 | 🛣️ Highway | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | Bindings validated by dry run; real resource IDs in phase 1 |
+| [d1-schema](concepts/d1-schema/README.md) | 0 | 🔧 Plumbing | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | `migrations/rep`, `migrations/dir`; `payment_receipts` audit table added |
+| [challenge-flow](concepts/challenge-flow/README.md) | 3–5 | 🛣️ Highway | 🟥 Critical | ✅ | 🟠 Evolving | 🟠 Uncertain | ⏸️ | **Option C decided**; hold ≤ 7 d hard cap, 72 h default. Spike: reject text in DSN |
+| [delivery](concepts/delivery/README.md) | 1–3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟠 Uncertain | ⏸️ | **Per domain**; API → storage Worker is the end state, forward → legacy server only for migration |
+| [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | Mostly settled by the source doc |
+| [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ⏸️ | Reputation, trust, rules, phishing rules |
+| [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
+| [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | First rail proposed: x402, USDC on Base. Spike: facilitator minimums |
+
+Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 🔴 Exploring · ⚠️ Conflicting.
+
+**Implementation readiness**: ⏸️ Not ready. Phase 0 is built. challenge-flow, delivery and pay-worker each wait on a phase 1 or phase 5 spike.
+
+## Changes from the source doc (owner, 2026-12-04)
+
+| # | Source doc said | Now |
+|---|---|---|
+| 1 | Cost about 0.01 USD at 45 to 500 USD at 10, matching Go | New convex curve at microtransaction scale. It must scale, and no rounding to cents. What matters is willingness to pay, not the amount ([gate-economics](concepts/gate-economics/README.md)) |
+| 2 | Queue contract "follows Go DeliveryEnvelope" | The contract follows Cloudflare's Email Workers message shape. Go naming is dropped ([delivery](concepts/delivery/README.md)) |
+| 3 | Token = sha256(mtaDomain‖‖mailFrom‖‖rcptTo) | Single pipe `\|` separator |
+| 4 | D1 and R2 bindings both named `MAIL` | Renamed using Cloudflare's conventions ([worker-topology](concepts/worker-topology/README.md)) |
+| 5 | Recipient API backend "kept" in one section and "dropped" in another; ingest, mail-api and IMAP in this repo | Gateway and filter only. Delivery = forward as MTA, or accept and call an API. Storage is a separate Worker |
+| 6 | Pay routes copy Go's `/pay?token=`; hold and release | No Go compatibility. Reject-for-retry with a payment signal vs hold and release goes to CDS ([challenge-flow](concepts/challenge-flow/README.md)) |
+| 7 | "Earlier ingest design wins" | Not in this repo or on this machine. The owner will supply it from another PC. Out of scope here anyway (storage) |
+| 8 | TOKEN DO bound by filter and pay | Class defined in pay; filter binds it with `script_name` |
+| 9 | Go kept as parity reference with tests | Everything moves to `legacy/go/`; treated as dead |
+| 10 | "Current server" | A self-hosted legacy mail server; addresses are in the local `.env` (`LEGACY_MAIL_*`, see `.env.example`). **Test domain: `nexustech.com.au`** (already on Cloudflare DNS; its MX currently reaches the legacy server through Cloudflare's `_dc-mx` origin record) |
+
+## Risk & Unknowns
+
+**High-risk items**:
+- **Live mail on the test zone** (🟠, Round 3). The spikes and shadow mode use `nexustech.com.au`, which is already on Cloudflare. Its MX reaches the legacy server today, and enabling Email Routing on the apex would repoint it. Proposal: run the phase 1 spikes on a subdomain (e.g. `edge.nexustech.com.au`, which Email Routing supports), so live mail is untouched until shadow mode is ready.
+- **No 4xx from Email Routing** (📚 documented). Any "deny for retry" is a permanent 5xx, so the sending MTA will not retry by itself. This drives challenge-flow.
+- **workers-rs is Beta** (📚). `mail-parser` on wasm32 is not yet confirmed. Phase 0 CI's wasm32 build is the first check.
+- **Forward destinations must be verified addresses** (📚). This limits the forward option in delivery.
+
+**Spikes needed** (phase 1):
+- [ ] `smtp.remote-ip` present in Authentication-Results on live mail
+- [ ] `mail-parser` and the email handler built for wasm32 under workers-rs
+- [ ] `setReject` reason text: how much of it reaches the sender in the bounce (length, characters, whether URLs survive)
+- [ ] `forward()` to the current server, which keeps its own MX at the home IP
+- [ ] Spamhaus DQS over DoH
+
+## Open Questions
+
+### Blocking
+None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery = per domain.
+
+### Non-blocking
+3. What is the "MTA domain" in the token hash, given that Email Routing hides HELO and rDNS? Candidates: DKIM `d=`, SPF `smtp.mailfrom` domain, or the From domain.
+4. Which domains go first in shadow mode?
+
+## Recent Decisions
+- 2026-12-04 (Round 2): challenge-flow option C, reject and hold, with the held copy kept at most 7 days (hard cap), 72 h by default.
+- 2026-12-04 (Round 2): Delivery chosen per domain. The goal is to move all mail hosting for many domains to the cloud and retire the self-hosted server.
+- 2026-12-04 (Round 2): Gate base price 0.0001 USD. Proposed first rail: x402 with USDC on Base (BSV ruled out as political).
+- 2026-12-04 (Round 2): Single-pipe token hash made unambiguous by barring `|` from `mta_domain` and `rcpt_to`. A test caught that a plain separator lets fields shift (Go's `||` had the same flaw).
+- 2026-12-04 (Round 3): Test domain is `nexustech.com.au` (on Cloudflare already), not `bryar.com.au`.
+- 2026-12-04 (Round 2): Phase 0 scaffold built. Go moved to `legacy/go/`; Wrangler via bun.
+- 2026-12-04: Adopted CDS for the cloud-smtp redesign; workspace `docs/design/`.
+- 2026-12-04: Scope narrowed to gateway and filter; storage split out.
+- 2026-12-04: Go declared dead; moves to `legacy/go/`.

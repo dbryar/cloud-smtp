@@ -1,0 +1,597 @@
+Edge Mail: Rust-on-Workers Redesign of cloud-smtp
+ · 
+Summary
+Split the mail path into two Rust Workers on Cloudflare. The filter Worker sits behind Email Routing and decides accept, challenge with 402, or reject, using the same reputation, trust, rule and filter logic as cloud-smtp. Accepted mail goes to the ingest Worker, which breaks the raw message into hashed objects, keeps only the new text of each email, and threads it by index.
+Cloudflare's own checks run first: mail from blocklisted IPs and mail failing the sender's DMARC policy is rejected before the filter runs. Email Routing can only reject permanently and after DATA, so the 450-at-RCPT-TO gate becomes hold and release: a gated message is held, the sender gets a 402 link, and paying releases that one message for evaluation.
+Goals
+Spend as little as possible on garbage: Cloudflare's rejects first, then header-only checks in the filter, and the body is never read for mail rejected on headers.
+Keep every anti-UCE and anti-phishing mechanism from the Go version, or name the replacement where the platform forbids it.
+Keep the economic model: first contact free, gate below 50, reject below 5, convex cost, payment never buys reputation.
+Keep the filter small and fast; a queue hands accepted mail to ingest, so storage work never holds up the SMTP session.
+Make the core a pure Rust crate, so a raw-SMTP front end can be added later without touching the scoring logic.
+Decided (settled; don't reopen during the build)
+Area
+Decision
+Language and repo
+Rust, rewritten in place in cloud-smtp. The Go code moves to legacy/go/ as the parity reference and is deleted once the Rust tests match it
+Runtime
+Cloudflare Workers via workers-rs, compiled to Wasm. No containers. The only off-Cloudflare process is the IMAP bridge
+Inbound
+Email Routing with a catch-all rule to the filter Worker. No Spectrum. Cloudflare's RBL and DMARC rejects are the first line
+Gate
+Hold and release with a 402 link; permanent reject below 5; economic model unchanged
+Hand-off
+Queue from filter to ingest; raw message staged in R2
+Storage
+Global content-addressed objects in R2 by SHA-256 of decoded bytes; records, tags and backlinks in D1
+Object lifecycle
+Backlinks in D1 refs; ref count 0 marks orphaned; deleted after 30 days unless revived
+Folders
+Tags; per-tag UIDs for IMAP
+Readers
+Web client by default; IMAP bridge with SMTP submission for native apps
+Sign-in
+No passwords. Passkeys for people, OAuth for capable clients, device tokens by configuration profile for Apple Mail
+Platform constraints
+These Cloudflare facts shape the design. Each one is checked against current docs except where marked.
+Constraint
+Effect on the design
+Source
+Email Workers get the whole message (from, to, headers, raw MIME stream, size) and can setReject, forward or reply
+The Worker sees the full SMTP envelope and body, so every check runs here
+Workers API
+setReject is a permanent SMTP error, after DATA; there is no temporary (4xx) option and no RCPT-time hook
+No 450 at RCPT TO, so no greylisting and no automatic sender retry. The gate becomes hold and release
+Same page
+Email Routing adds an Authentication-Results header for SPF, DKIM and DMARC; only the first one, from mx.cloudflare.net, can be trusted
+SPF, DKIM and DMARC results come free; no SPF code to port
+Same page
+reply() only works when the incoming mail passes DMARC, once per message, from the receiving domain
+402 notices can only go to authenticated senders, which rules out backscatter to forged addresses
+Same page
+Inbound limit 25 MiB; 200 routing rules and 200 destination addresses
+One catch-all rule to the Worker, so the limits don't bite
+Limits
+Raw inbound TCP to a Worker needs Spectrum, and custom TCP apps need Enterprise
+A true SMTP listener (450 at RCPT, ECONFRI in EHLO) is a later adapter, not v1
+Inbound TCP, Spectrum
+Workers can't open outbound connections on port 25
+Outbound mail goes through Email Sending, SES or Resend, never direct to MX
+TCP sockets
+Rust is supported through workers-rs (marked Beta), including the email handler and send-email binding
+Rust is viable without a container; Beta status is a risk to track
+Rust on Workers, workers-rs
+Cloudflare filters before the Worker runs. At the authentication stage, before routing rules are matched, Email Routing rejects mail that fails the sender's DMARC policy and mail from IPs on a realtime block list; inbound mail must also pass SPF or DKIM (email lifecycle, postmaster). Which block lists are used isn't documented (the example names Abusix), and they can't be changed or added to.
+Client IP is available. Cloudflare's authentication header records the connecting address as smtp.remote-ip (example), so IP reputation, rate limiting and the filter's own block lists still work. The spike confirms it on live mail.
+What is lost compared with owning port 25: no dropping a connection at connect, HELO or RCPT on our own IP verdict, and no greylisting. A small VPS running a stateless Rust SMTP front end, calling the filter over HTTPS, restores both if that turns out to matter.
+Architecture
+Two Workers sit in the mail path: the filter decides and ingest stores. A Queue between them makes the hand-off durable and keeps the filter fast. The pay Worker handles 402 challenges and releases held mail. The mail-api Worker serves the web client and the IMAP bridge. All four share a pure-Rust core crate.
+The Cargo workspace:
+Crate
+Role
+Depends on Workers?
+core
+Reputation, dynamics, decay, trust, rules, cost, token hashing, phishing rules
+No; tested natively
+filter
+#[event(email)] handler: pre-filter, score, rules, hold, 402 notice, raw to R2 staging, enqueue for ingest
+Yes
+pay
+#[event(fetch)] 402 endpoint, payment adapters, token Durable Object, release
+Yes
+ingest
+Queue consumer: MIME split, part hashing, object store, strip to new text, threading
+Yes
+mail-api
+HTTPS API over records, tags and objects; web client; sending; feedback events
+Yes
+imap-bridge
+Stateless IMAP and SMTP submission server on a small VPS; calls mail-api
+No
+import
+CLI that replays a Maildir backup through ingest
+No; runs on the laptop
+smtp-front (optional)
+Stateless raw SMTP listener on a small VPS for drop-at-connect, 450 at RCPT, greylisting and ECONFRI; calls core logic over HTTPS
+No
+Filter pipeline
+Every message that survives Cloudflare's checks runs these steps in one Email Worker call. The cheap header checks run first; the body is never read for mail rejected on headers.
+Cloudflare first (free). Blocklisted IPs, DMARC policy failures and mail passing neither SPF nor DKIM are rejected before the Worker is invoked.
+Receive. A catch-all rule sends every address on every domain to the filter, so a valid and an invalid mailbox look the same from outside.
+Header checks (body untouched).
+Recipient check against the D1 address table; unknown recipients get the same text as a gated sender, so no mailbox oracle.
+Client IP from smtp.remote-ip; our own IP block list and extra DNSBLs over DNS-over-HTTPS, cached in KV.
+Rate limit per IP and per envelope sender, using the Workers Rate Limiting binding.
+SPF, DKIM and DMARC results from the trusted Authentication-Results header; DKIM key fingerprint fetched for identity.
+Score with the five-signal trust scorer, decay applied on read. A score under 5 is rejected here.
+Body checks. Only now is the body parsed, for the phishing and content rules (links, attachments, lookalike domains).
+Gate decision.
+Score 50 or more, or a paid token for this sender, recipient and MTA domain: accept.
+Score from 5 to under 50: hold in R2 and challenge with 402.
+Score under 5 after body rules: reject with the generic text, no link.
+Hand off. Stream the raw message to R2 staging and send {key, verdict, score, signals} to the ingest Queue. The SMTP session ends here; ingest runs seconds later.
+Feedback (async). The outcome goes on the feedback Queue. Later client events (read, replied, spam, allowlist) use the same queue and move the score.
+Mechanism mapping
+All but one of the Go mechanisms carry over; greylisting is the only loss, and the hold-and-release gate covers its purpose.
+Go package / mechanism
+Rust on Workers
+Status
+reputation: sender, domain, IP, composite scores
+core::reputation, same maths; rows in D1, hot reads cached in KV
+Ported as is
+Asymmetric dynamics (linear gain, convex loss)
+core::dynamics, pure functions, same constants
+Ported as is
+Lazy decay, 90-day half-life, no upward decay at or below 20
+Applied on read in core::decay
+Ported as is
+Weekly compaction
+Cron Trigger runs a D1 batch job
+Ported, new trigger
+trust 5-signal scorer
+core::trust, weights from config in KV
+Ported as is
+trust rule engine
+core::rules, rules stored in D1
+Ported, plus phishing rules
+gate cost curve, base 0.001 USD, exponent 9.21
+core::gate::cost, unchanged
+Ported as is
+gate tokens (sha256 of MTA domain, from, to)
+Same hash; token state in a Durable Object so consume is atomic
+Ported, stronger
+450 at RCPT TO
+Hold and release, plus 5xx with link for unauthenticated senders
+Redesigned
+Payment adapters (PaymentAdapter, mock)
+pay Worker serving HTTP 402; adapter trait kept
+Ported
+DNSBL (Spamhaus, SpamCop, Barracuda)
+Cloudflare rejects RBL-listed IPs first; extra lists over DNS-over-HTTPS from the Worker, results in KV
+Ported, needs a Spamhaus DQS key
+IP rate limiter
+Workers Rate Limiting binding
+Replaced
+SPF check
+Read from Email Routing's Authentication-Results
+Replaced, less code
+DKIM verification
+From Authentication-Results; key fingerprint fetched separately for identity
+Replaced, fingerprint kept
+Greylisting
+Not possible without 4xx
+Dropped
+Recipient backends (static, DB, API)
+D1 address table; API backend kept as an option
+Ported
+HTTP delivery to mail.ingest
+R2 staging plus the ingest Queue (the old mail.ingest target becomes the ingest Worker)
+Simplified
+Feedback processor
+Queue consumer
+Ported
+DKIM key generation (dkim/keygen)
+Moves to the outbound side and admin CLI
+Moved
+dns/checker
+DNS-over-HTTPS client in core::dns
+Ported
+New phishing and scam rules (the Go rule engine had the hooks but no rules for these):
+Display name matches a known contact or a protected name, but the address does not.
+From domain is a lookalike of a known domain: punycode, mixed scripts, edit distance of 1 or 2.
+Reply-To domain differs from From and the sender is unknown.
+Link text shows one domain but the link goes to another.
+DMARC fails for a domain that publishes p=reject or p=quarantine.
+Attachment types often used for malware: executables, scripts, macro-enabled Office files, HTML attachments.
+Each rule adds a negative signal to the score rather than blocking outright, so one false match doesn't lose a real message.
+The 402 gate: hold and release
+A gated message is kept, not bounced, so a sender who pays doesn't have to send it again. The challenge depends on whether the sender is authenticated.
+Sender
+Score
+What happens
+Why
+Any
+50 or more
+Delivered
+First contact is free; unchanged from the Go design
+DMARC pass
+5 to under 50
+Held in quarantine; one reply() with the 402 link and price
+The reply goes to a verified sender, so no backscatter
+DMARC fail or none
+5 to under 50
+setReject with the 402 link in the reason text
+No reply allowed; the sending MTA's bounce carries the link back
+Any
+Under 5
+setReject with the generic text, no link
+No price would be accepted
+Unknown recipient
+Any
+Same generic text as above
+Mailbox existence never leaks
+Release flow
+The sender opens https://pay.<domain>/t/<token>. The pay Worker answers 402 Payment Required with the price and payment details, in the x402 style.
+The client pays through an adapter: x402 stablecoin first, then whichever others are wanted (Hedera, BSV, card). The mock adapter is kept for tests.
+The token Durable Object marks the token paid and consumes it in the same step, so it can't be spent twice.
+The held message is run through the pipeline once more, ignoring the gate. If it passes the rules it goes to ingest; if not, it is dropped and the score falls.
+Payment never changes the score. Only what happens to the message does.
+Held-message expiry: quarantine entries and unpaid tokens expire after 7 days (the Go code used 24 hours for tokens; a longer window suits a held message). An R2 lifecycle rule deletes expired quarantine objects.
+Unchanged rules: first contact free, gate threshold 50, reject floor 5, convex cost from about 0.01 USD at 45 to about 500 USD at 10, and identity bound to the DKIM key fingerprint first, then domain, then address, then IP.
+Data model
+The Postgres tables move to D1 almost one for one. Anything that needs atomic per-key state goes in a Durable Object, and message bodies go in R2.
+Store
+Holds
+Used by
+Replaces
+D1 rep
+sender_scores, domain_scores, ip_scores, composite_scores, rules, feedback_events
+filter
+Same Postgres tables
+D1 dir
+Domains, addresses, aliases, allow and block lists
+filter
+Modoboa's Postgres
+D1 mail
+One record per message (ids, thread id, sender, recipients, date, new text and HTML, verdict and score), plus the objects and refs tables for backlinks and ref counts
+ingest
+Dovecot index
+KV
+DNSBL cache (1 hour), block list, trust weights and config, hot score cache
+filter
+dnsbl_cache, waf_blocklist, config file
+Durable Object Token (one per token hash)
+Token state: pending, paid, consumed, expired; held-message key
+pay, filter
+payment_gate_tokens
+R2 obj
+Content-addressed objects at obj/<sha256>: every MIME part and attachment, stored once however many messages carry it
+ingest
+Maildir
+R2 stage and held
+Raw messages waiting for ingest, and gated messages waiting for payment; lifecycle rules expire both
+filter, pay
+Postfix queue
+Queue ingest
+Hand-off from filter to ingest
+filter, ingest
+mail.ingest HTTP call
+Queue feedback
+Outcomes and client events (read, replied, spam, allowlist)
+filter, clients
+Async feedback goroutine
+Cron
+Weekly compaction, token and staging expiry
+filter
+Go scheduled job
+The sqlc queries in db/queries/ are the reference for the D1 SQL; most port with only type changes (no numeric, timestamps as integers).
+Ingest Worker
+Ingest turns each accepted message into hashed objects and one clean record holding only the new text, threaded by index. It follows the earlier ingest design; where the two differ, the earlier design wins.
+Take the hand-off. A Queue consumer reads {key, verdict, score, signals} and the raw message from R2 staging. Queue retries cover failures, so accepted mail is never lost.
+Split. Walk the MIME tree and decode each part.
+Hash and store. SHA-256 each decoded part and write it once to obj/<hash>; a part already stored is skipped. The store is global, across every message and user, so a 250 KB signature image in a 12-message thread is stored once, not 12 times, and once for its whole life, not 1,200 times. Inline cid: references in the HTML are rewritten to the object's hash.
+Keep only the new text. From the text/plain and text/html bodies, strip:
+quoted replies: > lines, "On … wrote:", Outlook header blocks, Gmail gmail_quote, Apple blockquote type=cite
+forwarded and replayed thread content
+signatures: the --  delimiter, plus any paragraph whose hash matches the same sender's earlier messages
+repeated legal and marketing footers, by the same paragraph-hash match
+Thread by index. Message-ID, In-Reply-To and References first; normalised subject plus participants only when those headers are missing.
+Write the record to D1 mail: ids, thread id, sender, recipients, date, new text and HTML, part hashes, filter verdict and score.
+Clean up the staging object, unless raw retention is kept (open decision).
+Paragraph hashing does double duty: anything a sender repeats in every email hashes the same, so it is stripped even without a delimiter, and stored once.
+Object store rules
+Hash the decoded bytes, not the MIME part. The same image can arrive base64-wrapped differently or with a different Content-ID; decoding first makes those match.
+Identical bytes only. A client that re-compresses or resizes an image produces a new object. That's rare enough to accept.
+GET by hash, no per-user check. A 256-bit hash only appears in records the owner can see, so it works like a capability link. Accepted risk: anyone who already has the file can confirm it is stored, and a hash that leaks (logs, a shared link) opens the object.
+Shared objects are reference-counted; see Object lifecycle below.
+Object lifecycle
+Backlinks live in D1, not in R2 metadata, so an image is never rewritten when another email references it. R2 holds only the bytes.
+Event
+What happens
+Message stored with a part
+Insert into refs; if a row was added, ref_count +1 and orphaned_at cleared, so an orphan survives
+Message deleted
+Delete from refs; if a row was removed, ref_count −1
+ref_count reaches 0
+Set orphaned_at to now
+Orphaned for 30 days, still 0
+Daily Cron deletes the R2 object, then the objects row
+Each change is one D1 batch, and the count only moves when a refs row is actually added or removed. A retried insert or delete changes nothing, so the count can't drift, and no cap is needed. The Cron re-checks ref_count = 0 just before deleting, so an object revived that day is kept.
+Outside this design: moving the old Maildir (the import CLI replays it through ingest).
+Mail access
+All mail is one bucket of objects and one table of records, and a folder is just a tag. A mail-api Worker serves it over HTTPS to the web client, which is the default reader. A small, stateless IMAP bridge translates the same API for the native mail apps on phone and desktop.
+Folders are tags. A message can carry several tags. Inbox, Sent, Drafts, Junk, Archive and Trash are system tags; the rest are the user's. IMAP needs stable numbering per folder, so each tag keeps its own UID counter:
+IMAP
+Tag model
+SELECT a folder
+Messages carrying that tag
+COPY
+Add the tag; new UID in the target
+MOVE
+Add the new tag, remove the old one
+\\Deleted then EXPUNGE
+Remove the tag; expunged from Trash deletes the message and releases its object refs
+\\Seen, \\Answered, \\Flagged
+Columns on the message record, shared across tags
+CONDSTORE / QRESYNC
+modseq lets a phone fetch only what changed since its last sync
+FETCH BODY[]
+MIME rebuilt from the record and objects
+SEARCH
+mail-api query; full text through a D1 FTS5 index
+IDLE
+Bridge holds the connection; mail-api signals new mail
+Rebuilt messages. Native apps need full MIME, but ingest keeps only the new text. The bridge serves a rebuild: original headers, the new text and HTML, and attachments fetched by hash. The rebuild must be byte-for-byte repeatable, so RFC822.SIZE and BODYSTRUCTURE never change; the size is cached on the record. Quoted history is absent, and the app's conversation view shows the thread instead.
+Client actions feed reputation. Marking read, replying, moving to Junk and moving out of Junk become the read, replied, spam and allowlist events on the feedback Queue.
+Sending from the phone. Native apps send through SMTP submission, so the bridge also listens on port 465 with TLS. It hands the message to mail-api, which DKIM-signs it, sends it through Email Sending or SES, and stores a copy tagged Sent.
+New mail on the phone. iOS Mail fetches plain IMAP accounts on a schedule (as often as every 15 minutes) or when the app opens; it doesn't keep IDLE open in the background. Expect delays, not instant push.
+Sign-in: no passwords anywhere. People sign in with passkeys only. mail-api runs a small OAuth 2.1 server on that passkey login, and the bridge accepts three things, none of them a human password:
+Client
+Mechanism
+How it gets the credential
+Web client
+Passkey session
+Direct
+Clients with custom OAuth (Thunderbird 156 and later)
+SASL OAUTHBEARER or XOAUTH2 with a short-lived access token
+Browser sign-in with a passkey; refresh token kept by the client
+Apple Mail on iPhone and Mac
+A 256-bit random device token in the password field, over TLS
+Installed by a configuration profile downloaded after passkey sign-in; never typed, never seen, revocable per device
+Apple Mail can't do OAuth with a self-hosted server: it only offers OAuth for providers on its built-in list (Apple developer forums). The device token is the workaround. It looks like a password to the protocol, but no one chooses it, remembers it or can forget it, and guessing a 256-bit value is not feasible.
+Against scripted attacks: the bridge rejects any credential that isn't the token format before touching the database, returns the same failure every time, throttles by IP and by account, and only accepts authentication after TLS is up. There are no human passwords for credential stuffing to find.
+The bridge. One Rust process on a small VPS. It holds connections and a short cache but no mail. imap. and smtp. hostnames point straight at it, not proxied by Cloudflare, with Let's Encrypt certificates. If the optional SMTP front end is ever built, it runs on the same box.
+Repository layout
+The Rust workspace replaces the Go module at the root of cloud-smtp. The Go code (about 6,400 lines, 161 tests in 31 files) moves to legacy/go/ and stays until every ported test passes. ingest
+  migrations/                D1 SQL, numbered
+  web/                       web client
+  legacy/go/                 current Go code, read-only
+  docs/                      concept, whitepaper, ECONFRI draft]]>
+Port map
+Go package
+Rust destination
+Notes
+internal/reputation
+core::reputation
+Same constants and curves; port the tests table for table
+internal/trust
+core::trust
+Keep the 5 levels: verified 80+, trusted 60+, neutral 40+, suspicious 20+, blocked under 20. Blocked user short-circuits to 0, allowed to 100
+internal/trust rules
+core::trust::rules
+Fix: header_contains is parsed but never evaluated in Go
+internal/gate cost, token
+core::gate
+Base 0.001 USD, exponent 9.21, sha256 of mtaDomain||mailFrom||rcptTo
+internal/gate adapter, mock
+core::gate::adapter trait; mock in pay
+Trait: name, generate_challenge, verify_payment
+internal/gate http
+pay
+Same routes and JSON
+internal/smtp/filters
+filter
+Rate limit to the binding; greylisting dropped; SPF from Cloudflare header
+internal/dns
+core::dns + DoH client in filter
+internal/smtpd handler, parse
+filter
+internal/smtpd delivery
+filter -> Queue -> ingest
+DeliveryEnvelope becomes the queue message
+internal/smtpd recipient
+filter with D1 dir
+Static and API backends dropped
+internal/smtp server
+imap-bridge later, optional smtp-front
+Not needed for Email Routing
+internal/db, dbadapter, database, db/
+migrations/ + D1 calls
+Postgres types to SQLite: numeric to integer cents, timestamps to unix seconds
+internal/config
+Wrangler vars, KV, secrets
+See Configuration
+internal/dkim keygen
+mail-api admin
+Outbound signing keys
+Contracts
+These are the interfaces between the parts. Field names follow the Go DeliveryEnvelope and payment JSON where they exist, so the docs and the IETF draft stay consistent.
+Ingest queue message (filter to ingest; one per accepted recipient)<.eml",
+  "envelopeFrom": "sender@example.net",
+  "envelopeTo": "dan@bryar.com.au",
+  "remoteAddr": "203.0.113.7",
+  "receivedAt": 1764842400,
+  "auth": { "spf": "pass", "dkim": "pass", "dmarc": "pass", "dkimKeyFp": "sha256:..." },
+  "trust": { "score": 63.5, "level": "trusted", "signals": [ { "name": "ip_reputation", "weight": 0.2, "value": 70, "reason": "" } ] },
+  "reputationScore": 58.0,
+  "rule": { "id": "r_123", "action": "tag", "params": { "tag": "Receipts" } },
+  "released": false
+}]]>
+released: true marks a held message let through after payment. Ingest is idempotent on stageKey.
+Rule actions (kept from Go, now with a defined effect)
+Action
+Filter does
+Ingest does
+allow
+Accept, skip the gate
+Inbox
+block
+Reject, generic text
+Nothing
+quarantine
+Accept
+Junk tag, no Inbox
+tag
+Accept
+Inbox plus the tag in params.tag
+flag
+Accept
+Inbox, \\Flagged set
+Pay Worker (same routes and JSON as Go internal/gate/http.go)
+Route
+Returns
+GET /pay?token=<hash>
+402 with {token, status, amount, currency, wallet_addr, expires_at} while pending; 200 once paid
+POST /pay/confirm {token, tx_hash}
+200 and release when the adapter verifies; 402 while not yet paid
+mail-api (HTTPS, OAuth bearer or passkey session)
+Route
+Purpose
+GET /v1/tags
+Tags with counts, uidvalidity, next_uid
+GET /v1/tags/{tag}/messages?since_modseq=
+Members with uid, flags, modseq
+GET /v1/messages/{id}
+Record: headers, new text and HTML, part hashes, thread id
+GET /v1/messages/{id}/mime
+Deterministic MIME rebuild for IMAP
+PATCH /v1/messages/{id}
+Flags and tags; emits feedback events
+GET /v1/threads/{id}
+Thread in order
+GET /v1/objects/{hash}
+Object bytes
+GET /v1/search?q=
+FTS5 search
+POST /v1/send
+Submit; DKIM-sign, send, store as Sent
+GET /v1/changes?since_modseq=
+Long-poll for the bridge's IDLE
+POST /v1/devices, DELETE /v1/devices/{id}
+Issue a device token and .mobileconfig; revoke
+/oauth/authorize, /oauth/token
+OAuth 2.1 with PKCE, passkey sign-in
+Configuration
+config/smtp.json splits three ways: tunables in one KV key (config:v1, same JSON shape as today's sections), deploy-time values in Wrangler vars, and keys in Wrangler secrets.
+smtp.json section
+Goes to
+Notes
+server (listen, TLS)
+Removed
+Email Routing listens
+server.domain
+var PAY_BASE_URL
+Base for 402 links
+domains, recipients
+D1 dir
+Static map and API backends dropped
+delivery
+Queue binding INGEST
+database
+D1 bindings REP, DIR, MAIL
+filters.rate_limit
+Rate Limiting binding
+100 per 60 s per IP, as today
+filters.dnsbl_zones
+KV config:v1
+Spamhaus through DQS
+filters.greylisting
+Removed
+Needs 4xx
+trust.weights
+KV config:v1
+gate.enabled, threshold, reject_floor
+KV config:v1
+50 and 5 by default
+gate.payment_listen
+Removed
+pay Worker route
+gate.wallet_addr
+var WALLET_ADDR
+Per adapter
+health
+Removed
+Workers logs and analytics
+Bindings per Worker
+Worker
+D1
+R2
+KV
+Queues
+Other
+filter
+REP, DIR
+MAIL (stage, held)
+CONFIG, CACHE
+produce INGEST, FEEDBACK
+Rate Limiting, TOKEN Durable Object, send_email for 402 replies
+ingest
+MAIL
+MAIL (obj, stage)
+consume INGEST
+Cron: orphan sweep
+pay
+REP
+MAIL (held)
+CONFIG
+produce INGEST
+TOKEN Durable Object
+mail-api
+MAIL, DIR
+MAIL (obj)
+produce FEEDBACK
+Email Sending, assets for web/
+A Cron on filter runs weekly compaction and expires held mail and tokens after 7 days.
+Secrets: SPAMHAUS_DQS_KEY, OAUTH_SIGNING_KEY, DKIM_PRIVATE_KEY_<domain>, payment adapter keys, and BRIDGE_SERVICE_TOKEN for the bridge's calls to mail-api.
+Risks, decisions and phases
+Risks
+Risk
+Mitigation
+Client IP not visible to the Worker
+Cloudflare records it as smtp.remote-ip; confirm on live mail in the spike. If missing, drop the IP weight to 0 and rate-limit on sender only
+workers-rs is Beta; some crates won't build for wasm32
+Keep core free of I/O and test it natively; check mail-parser and any DKIM crate on wasm32 in the spike; fall back to a thin TypeScript handler calling Rust through wasm-bindgen
+CPU limit on large messages
+Parse headers only in the handler; stream the body to R2; do rules over the body in a Queue consumer before delivery
+Spamhaus refuses queries from public resolvers
+Use a Spamhaus DQS key (free for low volume); check SpamCop and Barracuda terms
+Permanent reject means a sender's server won't retry
+That's acceptable: the held-message path covers authenticated senders, who are most real senders
+Email Sending terms for non-transactional mail
+Adapter interface so SES or Resend can be swapped in
+Open decisions
+Keep the raw message after ingest (for re-processing), or only objects and records? Default until decided: keep in stage/ for 30 days.
+Is the VPS SMTP front end worth it for drop-at-connect, 450 at RCPT and greylisting? Decide after shadow mode.
+First payment rail: x402 stablecoin, Hedera, BSV, or card? Build with the mock adapter until decided.
+Merge in the earlier ingest design and the Worker deployed last year, if they can be found.
+Phases
+#
+Phase
+Delivers
+Done when
+0
+Scaffold
+Cargo workspace, Go moved to legacy/go/, Wrangler configs, D1 migrations, CI running cargo test and a wasm32 build
+wrangler deploy --dry-run passes for every Worker
+1
+Spike
+smtp.remote-ip read from live mail, mail-parser on wasm32, Rate Limiting binding, Spamhaus DQS over DoH, Queue hand-off
+Each item shown working on a test domain, or a fallback written into this doc
+2
+Core
+core crate: reputation, trust, rules, gate cost and tokens, phishing rules
+All 161 Go tests ported; Rust gives the same numbers on the same inputs
+3
+Filter, shadow mode
+filter on one low-risk domain; scores, logs, forwards everything to the current server
+A week of mail scored, with the would-be verdicts reviewed
+4
+Ingest
+Split, hash, strip, thread; objects, refs and orphan sweep; import replays old mail
+Old mail imported; a 12-message thread with a signature image stores the image once
+5
+Pay
+402 endpoint, token Durable Object, mock adapter, release flow
+A held test message is released by a mock payment and arrives once
+6
+Enforce
+Hold, challenge and reject switched on; all domains moved
+Two weeks with no real mail lost; old server read-only
+7
+Access
+mail-api, tags and UIDs, web client, IMAP bridge with SMTP submission, OAuth and device-token profiles
+iPhone Mail syncs, moves, deletes and sends with a device token; Thunderbird with OAuth
+8
+Docs
+Concept, whitepaper and ECONFRI draft updated for hold and release
+Docs describe both the Email Routing profile and the raw SMTP profile","complete":true},"frame":{"slug":"b2610540-3438-45e2-a6bf-83bdc23a2f56","url":"https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq","artifactUrl":"https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq"}}

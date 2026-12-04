@@ -1,0 +1,53 @@
+# challenge-flow
+
+**Level**: 🛣️ Highway · **Complexity**: 🟥 Critical · **Status**: 🟠 Evolving (Round 2) · **Phases**: 3–5
+
+> **Round 2 decision (owner, 2026-12-04): Option C, reject and hold.** The held copy lives for at most **7 days, a hard cap** in code. The owner finds even that generous, so the configured TTL (`gate.hold_ttl_hours` in `config:v1`) defaults to **72 h**, may be set lower, and is clamped to 168 h. R2 lifecycle on `held/` is 7 days as a backstop. The `Token` DO alarm deletes the held object at the configured TTL. Remaining open: the reject-text spike, unknown-recipient handling, and the `mta_domain` definition.
+**Last Updated**: 2026-12-04
+
+## TL;DR
+
+This concept decides what happens to a sender scoring from 5 to under 50. In ECONFRI the answer is "retry with payment". On a raw SMTP server that is a 450 at RCPT TO. Email Routing can only `setReject`: a **permanent** error after DATA. So the sending MTA never retries by itself. This concept picks how the 402 barrier works under that limit. It is the item the owner asked CDS to settle.
+
+## Problem
+
+- The economic model depends on the sender being *willing to pay to get past the barrier*. The barrier has to be visible to the sender and cheap to clear.
+- Platform facts (📚 Cloudflare Email Workers docs): `setReject(reason)` is 5xx only, with no 4xx and no RCPT hook. `reply()` works only for DMARC-passing mail, once per message. `forward()` works only to verified destinations.
+- An automated sender (an ECONFRI-aware MTA) needs a machine-readable signal. A human needs a link.
+
+## Options
+
+| | A. Reject for retry | B. Hold and release (source doc) | C. Reject and hold |
+|---|---|---|---|
+| Filter does | `setReject` with a structured 402 reason (price, token, URL) | Store in `held/`; DMARC pass → `reply()` with link; DMARC fail → `setReject` with link | Store in `held/` **and** `setReject` with the structured 402 reason |
+| Sender sees | A bounce (DSN) carrying the 402 signal | DMARC pass: nothing bounces, a reply arrives. DMARC fail: a bounce | A bounce carrying the 402 signal |
+| After paying | Sender resends; the paid token lets it through | Held copy released; no resend | Held copy released; a resend is also accepted, deduplicated by Message-ID |
+| Matches ECONFRI "retry with payment" | ✅ closest | ❌ no retry | ✅ |
+| Works for automated MTAs | ✅ if they parse the reason | ⚠️ reply() goes to a mailbox, not the MTA | ✅ |
+| Storage cost for spam that never pays | none | `held/` for 7 days | `held/` for 7 days |
+| Backscatter risk | The bounce is sent by the sender's own MTA (not us), so none from us | None (reply only to DMARC pass) | None from us |
+| Message lost if sender gives up | Yes (it was rejected) | No until expiry | No until expiry |
+
+**Structured reason (A and C)**: there are no custom SMTP headers on a reject, so the "payment header" has to live in the reason text. Proposal:
+
+```
+5.7.1 ECONFRI 402 price=0.0043 USD token=<hex> pay=https://pay.example/t/<hex>
+```
+
+An ECONFRI-aware MTA can parse it, pay and retry automatically. A human reads the URL in the DSN.
+
+**Round 1 leaning**: **C**. It keeps the "deny for retry with a payment signal" the owner described and is machine-actionable. The held copy means a human sender needn't resend. Spike first: how much of the reason text Email Routing passes to the sending MTA, and whether sending MTAs keep it in the DSN.
+
+## Unchanged invariants
+- First contact is free. Gate at 50, reject floor at 5. Payment never buys reputation; only what happens to the message moves the score.
+- An unknown recipient gets the same text as an under-5 sender (no mailbox oracle). Open: under option A/C, does an unknown recipient get a *fake* 402, to keep the two indistinguishable?
+- Expiry: held mail and unpaid tokens last 7 days.
+
+## Relationships
+- Depends on: [gate-economics](../gate-economics/README.md) (price, token), [pay-worker](../pay-worker/README.md)
+- Drives: [worker-topology](../worker-topology/README.md) (`MESSAGES/held/`, `CHALLENGE_MAIL`), [filter-pipeline](../filter-pipeline/README.md)
+
+## Open Questions
+- 🔴 **Blocking**: A, B or C?
+- ⏸️ Unknown recipients: real reject or fake 402?
+- ⏸️ Spike: does `setReject` reason text survive into the sending MTA's DSN, and at what length?
