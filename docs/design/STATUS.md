@@ -62,7 +62,8 @@ Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 
 | `mail-parser` on wasm32 under workers-rs | ✅ Builds and parses headers: 17 ms CPU cold, 3–13 ms warm |
 | R2 write, Queue send, Rate Limiting binding | ✅ All work from the email handler |
 | `setReject` reason reaches the sender's DSN | ✅ Cloudflare wraps it as `555 5.7.1 <reason>. <ref-id>`. Gmail kept 1,000 chars and Postfix kept 2,000, untruncated. At 4,000, Gmail still kept everything (so Cloudflare passed at least 4,000 untruncated), while Postfix cut the reply at exactly 2,048 chars including `555 5.7.1 ` (its default `line_length_limit`), dropping Cloudflare's ref-id. RFC 5321 caps reply lines at 512, so essentials stay first and short (~210 chars today) |
-| `forward()` to the legacy server | ⏸️ Not yet tested |
+| `forward()` to the legacy server | ✅ Delivered in ~12 s with our `X-` header. The sender's DKIM survives; Cloudflare applies SRS to the envelope sender, adds its own DKIM and an ARC seal (`cv=pass`). **But `forward()` does not retry a downstream 4xx**: it fails at once (`transient error (450)`), so a brief downstream hiccup must not become `setReject` |
+| Handler error → temporary failure? | ⏳ A thrown error (no `setReject`) did not bounce at Gmail; waiting to see Gmail retry. If confirmed, a "deny for retry" 4xx is possible after all, but it carries no reason text |
 | Spamhaus DQS over DoH | ⏸️ Needs a DQS key |
 
 ## Open Questions

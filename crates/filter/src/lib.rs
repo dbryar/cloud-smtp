@@ -27,9 +27,23 @@ async fn email(message: ForwardableEmailMessage, env: Env, _ctx: Context) -> Res
         message.set_reject(NOT_ENABLED);
         return Ok(());
     }
+    let local = message
+        .to()
+        .split('@')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    // tempfail@<domain>: does an exception (instead of setReject) reach the sender as a
+    // temporary 4xx, so their MTA retries? If so, "deny for retry" is possible after all.
+    if local == "tempfail" {
+        worker::console_log!("spike tempfail: throwing for {}", message.from());
+        return Err(worker::Error::RustError(
+            "edge-mail spike: deliberate handler error".into(),
+        ));
+    }
     // fwd@<domain>: forward spike. The destination is a secret (not in the public repo)
     // and must be a verified Email Routing destination address.
-    if message.to().split('@').next() == Some("fwd") {
+    if local == "fwd" {
         let dest = env.secret("FORWARD_TEST_TO").map(|s| s.to_string());
         let result = match &dest {
             Ok(d) => {
@@ -44,8 +58,13 @@ async fn email(message: ForwardableEmailMessage, env: Env, _ctx: Context) -> Res
             Err(e) => format!("no FORWARD_TEST_TO secret: {e}"),
         };
         worker::console_log!("spike forward: {} -> {}", message.from(), result);
+        // forward() does not retry a downstream 4xx. Throw rather than setReject, so a
+        // transient downstream failure isn't turned into a permanent bounce (if Cloudflare
+        // maps handler errors to 4xx; see tempfail@ above).
         if result != "ok" {
-            message.set_reject("edge-mail spike: forward failed");
+            return Err(worker::Error::RustError(format!(
+                "edge-mail spike: forward failed: {result}"
+            )));
         }
         return Ok(());
     }
