@@ -33,15 +33,7 @@ The ECONFRI proposal makes claims: legitimate mail stays free, the 402 reaches t
 
 ### Labelling (H1, H2, H9)
 
-The filter writes one `verdict_log` row per message in both modes (REP_DB, `migrations/rep/0002_verdict_log.sql`): the would-be or actual verdict, score, authentication results, From and Subject, and the full analysis. A retry (after a greylist defer) updates the row and keeps its label. Rows hold subjects and addresses, so they stay in D1 and never enter the repo.
-
-```
-bun scripts/verdicts.ts report [hours]               # unlabelled rows, default last 24 h
-bun scripts/verdicts.ts label wanted|unwanted <id>...
-bun scripts/verdicts.ts stats [shadow|enforce]       # H1 rate, H2 confusion table, wanted mail not delivered
-```
-
-`feedback_events` isn't enough for this: it records only outcomes, so would-be challenges, rejects and defers leave no row.
+No separate store: this is a filter, and Cloudflare already keeps the logs. Every message logs one `shadow:` or `enforce:` line with the full analysis (verdict, score, authentication, identity), visible in Workers Logs, and the delivered copy carries `X-Edge-Mail-Shadow`, `-Verdict` and `-Score` headers. Wanted or unwanted is judged at the end of the period from those.
 
 ### Cut-over notes (nexustech, 2026-12-06)
 

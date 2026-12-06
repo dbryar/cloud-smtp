@@ -19,7 +19,7 @@ There are two D1 databases. `REP_DB` ports the reputation tables from `legacy/go
 | `JSONB` | `TEXT` holding JSON (`json_extract` for reads) |
 | `UUID` / `BIGSERIAL` | `TEXT` / `INTEGER PRIMARY KEY` |
 
-### REP_DB (`migrations/rep/0001_init.sql`, `0002_verdict_log.sql`)
+### REP_DB (`migrations/rep/0001_init.sql`)
 
 | Table | Source | Change |
 |---|---|---|
@@ -28,7 +28,6 @@ There are two D1 databases. `REP_DB` ports the reputation tables from `legacy/go
 | `feedback_events` | 001_smtp_tables | Types only |
 | `payment_gate_tokens` | 001_smtp_tables | **Dropped**: token state lives in the `Token` DO. An audit row for paid tokens may come back in Round 2 |
 | `dnsbl_cache`, `waf_blocklist` | 001_smtp_tables | **Dropped**: they move to KV `CACHE` / `CONFIG` |
-| `verdict_log` | New | One row per message (shadow and enforce) with verdict, score, auth and an operator label, for validation ([proposal-validation](../proposal-validation/README.md)) |
 
 ### DIR_DB (`migrations/dir/0001_init.sql`, `0002_filter_mode.sql`)
 
