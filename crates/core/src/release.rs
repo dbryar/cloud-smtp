@@ -183,6 +183,7 @@ Body line 1\r\n\r\nBody line 3\r\n";
             "From: \"Alice Smith via example.org\" <released@example.org>\r\n\
              X-Original-From: Alice Smith <alice@example.net>\r\n\
              Reply-To: Alice Smith <alice@example.net>\r\n\
+             X-Original-Message-ID: <m1@example.net>\r\n\
              X-ECONFRI-Released: token=t0k; paid\r\n"
         ));
         assert!(!out.contains("DKIM-Signature"));
