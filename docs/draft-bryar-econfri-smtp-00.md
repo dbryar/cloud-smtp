@@ -247,6 +247,17 @@ Table of Contents
    A sending entity that rotates its DKIM key SHOULD expect its
    reputation to reset to neutral for the new key.
 
+   Reputation MUST NOT be attributed to a domain, or to an address
+   within it, unless the message carries a valid DKIM signature
+   from a domain in the same organization.  SPF alone does not
+   identify a domain's own mail: any customer of shared
+   infrastructure that a domain's SPF record authorizes can pass
+   SPF for that domain.  Mail authenticated by SPF alone is
+   attributed to the envelope address qualified by the connecting
+   network, and to the network.  Without this rule an attacker can
+   spoof a domain into a low score, and the domain's legitimate
+   users are then challenged (Section 11.8).
+
 
 5.  Challenge Response Format
 
@@ -329,9 +340,24 @@ Table of Contents
         -  Accepted payment methods
         -  Wallet address or payment destination
         -  Token expiry time
+        A request from a web browser receives an explanation that
+        the message awaits payment and that payment can only be
+        made through the service that sent it.  The endpoint MUST
+        NOT offer a person a way to pay directly.
 
    (b)  On POST with valid payment proof, marks the token as
-        paid and returns 200 OK.
+        paid and returns 200 OK.  The POST MUST be authenticated
+        as the sending service for the token's MTA domain, with a
+        signature verifiable by a key that domain publishes in
+        DNS (for example, HTTP Message Signatures [RFC9421] with a
+        key published under "_econfri" at the MTA domain).  The
+        endpoint MUST refuse payment that is not so authenticated.
+
+   Requiring the sending service to make the payment means money
+   moves only when a service pays for mail it actually sent, after
+   its own user confirms in that service's own interface (Section
+   11.7).  A link in a bounce message, or a forged one, cannot by
+   itself lead anyone to pay.
 
    The specific payment mechanisms (cryptocurrency, card payment,
    ACH, Lightning Network, etc.) are out of scope for this
@@ -511,8 +537,9 @@ Table of Contents
    -  After the MTA's retry limit is reached, a bounce is
       generated to the sender
    -  A human reading the bounce message can follow the
-      challenge URI manually, after checking that its host is
-      within the domain they wrote to (Section 11.6)
+      challenge URI to learn why the message was not delivered,
+      but can pay only through a sending service that implements
+      this extension (Section 6.2)
 
    This degraded mode is intentional.  The system is designed to
    work without universal adoption.
@@ -604,8 +631,12 @@ Table of Contents
         sender.
 
    (c)  A receiving MTA MUST NOT issue a challenge unless the
-        envelope sender is authenticated (SPF [RFC7208] pass for
-        the MAIL FROM domain).  Otherwise the challenge would be
+        envelope sender is authenticated: SPF [RFC7208] passes for
+        the MAIL FROM domain, and the message carries a valid DKIM
+        signature from a domain in the MAIL FROM domain's
+        organization.  SPF alone is not enough, because it can
+        pass for anyone on shared infrastructure the domain's SPF
+        record authorizes.  Otherwise the challenge would be
         carried in a bounce to whatever return path the client
         supplied, turning the receiver into a source of genuine
         payment requests sent to bystanders.  Such messages
@@ -643,6 +674,12 @@ Table of Contents
    SHOULD present a challenge to their user in their own
    interface rather than as a bare link in a bounce.
 
+   A sending service MUST obtain its user's confirmation in its
+   own interface before paying a challenge for that user's
+   message, except where the user has configured automatic
+   payment within limits.  The service's interface, not a link in
+   a message, is the only place a person pays.
+
 11.8.  Toll Receivers and Bounce Amplification
 
    A receiving domain sets its own prices.  A malicious operator,
@@ -674,7 +711,14 @@ Table of Contents
       and alert on sudden changes, which may indicate a
       compromised configuration.
 
-   The effect of these measures at scale is an open question.
+   A modelling study of these attacks (forged notices, toll
+   receivers with organic and spoofed traffic, honest receivers
+   abused for backscatter, and reputation poisoning) found that
+   receiver-side rules (Sections 4.4 and 11.6) remove the attacks
+   that use honest receivers, but only payment through the sending
+   service's own interface (Sections 6.2 and 11.7) removes the
+   advantage a toll receiver gains from genuine bounces.  Measured
+   validation is future work.
 
 
 12.  IANA Considerations
@@ -774,6 +818,10 @@ Table of Contents
    [RFC9110]  Fielding, R., Ed., Nottingham, M., Ed., and
               J. Reschke, Ed., "HTTP Semantics", STD 97,
               RFC 9110, DOI 10.17487/RFC9110, June 2022.
+
+   [RFC9421]  Backman, A., Ed., Richer, J., Ed., and M. Sporny,
+              "HTTP Message Signatures", RFC 9421,
+              DOI 10.17487/RFC9421, February 2024.
 
    [HASHCASH] Back, A., "Hashcash - A Denial of Service
               Counter-Measure", August 2002,

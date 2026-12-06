@@ -416,7 +416,10 @@ async fn analyse(
         score,
         rule,
         paid: false, // the Token Durable Object answers this in phase 5
-        sender_authenticated: a.auth.as_ref().and_then(|x| x.spf.as_deref()) == Some("pass"),
+        // SPF alone can pass for anyone on shared infrastructure the domain allows, so a
+        // 402 also needs the return path's own DKIM signature (abuse model, scenario D).
+        sender_authenticated: a.identity.return_path_signed
+            && a.auth.as_ref().and_then(|x| x.spf.as_deref()) == Some("pass"),
         cost: &cfg.cost,
     });
     a.trust = Some(trust_score);

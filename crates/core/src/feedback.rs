@@ -36,16 +36,17 @@ impl Event {
         id: &Identity,
         at: u64,
     ) -> Self {
+        let keys = id.keys();
         Self {
             v: 1,
             message_id: message_id.to_string(),
             recipient: recipient.trim().to_ascii_lowercase(),
             outcome,
             source: source.to_string(),
-            sender: id.sender.clone(),
-            sender_domain: id.sender_domain.clone(),
-            mta_domain: id.mta_domain.clone(),
-            ip_key: id.ip_key.clone(),
+            sender: keys.sender,
+            sender_domain: keys.domain,
+            mta_domain: keys.composite.map(|(m, _)| m),
+            ip_key: keys.ip,
             at,
         }
     }
@@ -135,6 +136,8 @@ mod tests {
             sender_domain: Some("example.com".into()),
             mta_domain: None,
             ip_key: Some("192.0.2.1".into()),
+            domain_signed: true,
+            return_path_signed: true,
         };
         let e = Event::new(
             "<m@x>",

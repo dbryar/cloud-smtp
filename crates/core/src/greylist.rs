@@ -196,6 +196,8 @@ mod tests {
             sender_domain: Some("example.com".into()),
             mta_domain: Some("example.com".into()),
             ip_key: None,
+            domain_signed: true,
+            return_path_signed: true,
         }
     }
 

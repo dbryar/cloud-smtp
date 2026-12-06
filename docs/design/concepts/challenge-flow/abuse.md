@@ -1,6 +1,8 @@
 # challenge-flow: abuse from the other side
 
-**Round 3, 2026-12-06.** The owner asked how a bad actor could exploit ECONFRI itself: forge payment requests to get money out of people who never owed it. For example: *"Your email to Big Bank was rejected. Payment required to deliver: pay here."*
+**Round 3, 2026-12-06.** Modelled in [abuse-model.md](abuse-model.md): payment only through the sending provider's own interface is what keeps ECONFRI from being a new attack vector, and DKIM alignment protects a spoofed domain.
+
+ The owner asked how a bad actor could exploit ECONFRI itself: forge payment requests to get money out of people who never owed it. For example: *"Your email to Big Bank was rejected. Payment required to deliver: pay here."*
 
 ## Why this matters more than it first looks
 
@@ -30,7 +32,7 @@ ECONFRI combines the three: a bounce, a micropayment and a 402. The risk isn't t
 ### Built (phase 3)
 
 - **M1. A receiver never sends a payment request by email.** The pay-link reply (option D) is gone. The 402 lives only in the SMTP reply to the sending server, which is the sender's own provider. Any *message* asking for an ECONFRI payment is therefore forged. Owner: "if the service doesn't handle it, that's on the service provider." Counters T1 and T2 by giving people one rule they can rely on.
-- **M2. Challenges go only to authenticated envelope senders.** If the score is in the challenge band but SPF didn't pass for the envelope sender, the message gets the generic reject, with no price and no link (`RejectReason::Unauthenticated`). A 402 can then only reach a return path the sending domain vouches for. Counters T3.
+- **M2. Challenges go only to authenticated envelope senders.** A 402 needs SPF pass *and* a DKIM signature from the MAIL FROM organization; otherwise the message gets the generic reject, with no price and no link (`RejectReason::Unauthenticated`). SPF alone isn't enough, because shared infrastructure can pass it for any domain that authorizes it (BreakSPF). Counters T3 and the spoofed backscatter in model scenario D. Reputation is attributed to a domain only with its DKIM, which counters model scenario E.
 - **M3. The pay link is on the recipient's own domain** (`pay.<recipient domain>`). The token is bound to (sending system, sender, recipient). This partly counters T6: a link on any other domain is fake. **Owner decision (2026-12-06): keep the link in the reject text, same domain only**, so people can pay before providers support ECONFRI. This is draft 6.1 and 11.6 (d).
 
 ### In the draft (Sections 6.1, 7.4, 11.6–11.8)

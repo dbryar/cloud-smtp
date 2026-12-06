@@ -1,7 +1,7 @@
 //! D1 reads and writes: the recipient directory (`DIR_DB`) and reputation (`REP_DB`).
 
 use edge_mail_core::feedback::{self, Event, Stored};
-use edge_mail_core::identity::Identity;
+use edge_mail_core::identity::{Identity, Keys};
 use edge_mail_core::lists;
 use edge_mail_core::reputation::DynamicsConfig;
 use edge_mail_core::rules::{Action, Rule};
@@ -154,14 +154,17 @@ fn first_score(r: &worker::D1Result) -> Result<Option<ScoreRow>> {
 
 /// Score reads keyed on the four identities. A missing key binds as `''`, which matches
 /// nothing.
-fn score_reads(db: &D1Database, id: &Identity) -> Result<Vec<D1PreparedStatement>> {
-    let dom = id.sender_domain.as_deref().unwrap_or_default();
-    let (mta, cdom) = id.composite().unwrap_or_default();
+fn score_reads(db: &D1Database, k: &Keys) -> Result<Vec<D1PreparedStatement>> {
+    let dom = k.domain.as_deref().unwrap_or_default();
+    let (mta, cdom) = k
+        .composite
+        .as_ref()
+        .map_or(("", ""), |(m, d)| (m.as_str(), d.as_str()));
     Ok(vec![
         stmt(
             db,
             "SELECT score, updated_at FROM sender_scores WHERE email_address = ?1",
-            &[s(&id.sender)],
+            &[s(&k.sender)],
         )?,
         stmt(
             db,
@@ -171,7 +174,7 @@ fn score_reads(db: &D1Database, id: &Identity) -> Result<Vec<D1PreparedStatement
         stmt(
             db,
             "SELECT score, updated_at, is_blacklisted FROM ip_scores WHERE ip_address = ?1",
-            &[s(id.ip_key.as_deref().unwrap_or_default())],
+            &[s(k.ip.as_deref().unwrap_or_default())],
         )?,
         stmt(
             db,
@@ -184,7 +187,7 @@ fn score_reads(db: &D1Database, id: &Identity) -> Result<Vec<D1PreparedStatement
 
 pub async fn reputation(env: &Env, id: &Identity, rcpt: &str) -> Result<Reputation> {
     let db = env.d1("REP_DB")?;
-    let mut reads = score_reads(&db, id)?;
+    let mut reads = score_reads(&db, &id.keys())?;
     reads.push(stmt(
         &db,
         "SELECT id, recipient, trigger_json, action, action_params, priority FROM rules \
@@ -244,7 +247,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
         .to_string();
     let at = ev.at as f64;
 
-    let mut reads = score_reads(&db, &ev_identity(ev))?;
+    let mut reads = score_reads(&db, &ev_keys(ev))?;
     reads.push(stmt(
         &db,
         "SELECT 1 AS hit FROM feedback_events WHERE sender_address = ?1 AND recipient = ?2 \
@@ -355,11 +358,11 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
     Ok(())
 }
 
-fn ev_identity(ev: &Event) -> Identity {
-    Identity {
+fn ev_keys(ev: &Event) -> Keys {
+    Keys {
         sender: ev.sender.clone(),
-        sender_domain: ev.sender_domain.clone(),
-        mta_domain: ev.mta_domain.clone(),
-        ip_key: ev.ip_key.clone(),
+        domain: ev.sender_domain.clone(),
+        composite: ev.mta_domain.clone().zip(ev.sender_domain.clone()),
+        ip: ev.ip_key.clone(),
     }
 }

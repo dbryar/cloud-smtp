@@ -328,12 +328,12 @@ They already send fake bounces, and small-payment lures work: the FBI logged mor
 
 - **A receiver never emails a payment request.** The challenge exists only in the SMTP reply to the sender's own mail server. Any email claiming to be an ECONFRI bill is fake.
 - **Recipients never pay.** "A message for you is held pending a fee" is always fraud.
-- **Challenges go only to authenticated senders.** The receiver checks SPF first, so a forged return address can't be used to send a real payment request to a bystander.
-- **The pay link is on the domain you wrote to.** A request pointing anywhere else is fake.
+- **Challenges go only to authenticated senders.** The receiver needs SPF and the sending domain's own DKIM signature. SPF alone can pass for anyone on shared infrastructure, so this stops a forged return address from receiving a real payment request. The same rule stops spoofers from dragging a domain's reputation down.
+- **You pay only inside your own email provider.** The provider shows the request next to the message you sent and pays for you once you confirm. No pay page takes a card from a visitor, so any page that asks for one is fake. The link in a bounce explains what happened and is always on the domain you wrote to.
 - **There is a hard ceiling of $1.** A request for more is fake by definition.
 - **A paying agent recomputes the token** from the message in its own queue. It pays only for mail it actually sent, never for a request that arrived as an email.
 
-A harder case is a toll receiver: a domain, malicious or hijacked, that challenges everyone, so that real bounces from real providers carry its payment requests. The ceiling and payers' spending limits bound the loss. An honest receiver never challenges an authenticated first contact, which gives providers a test to spot and suppress toll domains. How well these defences hold at scale is the subject of ongoing study.
+A harder case is a toll receiver: a domain, malicious or hijacked, that challenges everyone, so that real bounces from real providers carry its payment requests. We modelled it alongside forged notices, spoofed backscatter and reputation poisoning. Had people paid on the page their bounce linked to, a toll domain would have harvested around 200,000 cards per million messages, because paying there would have been the expected step. With payment only inside the sender's own provider, the excess over today's fraud falls to roughly 10,000, and that comes from people clicking out of habit. With providers suppressing domains that challenge authenticated first contacts, it falls below today's level. The $1 ceiling and payers' spending limits bound what a toll domain can collect. Measured validation is ongoing.
 
 ---
 
