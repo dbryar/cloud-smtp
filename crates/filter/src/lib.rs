@@ -6,7 +6,7 @@
 //! senders truncate it. With `SPIKE_MODE` unset, every message is rejected as not enabled.
 //! Pipeline design: `docs/design/concepts/filter-pipeline/README.md`.
 
-use edge_mail_core::{auth, gate};
+use edge_mail_core::{auth, gate, identity, phishing, trust};
 use mail_parser::MessageParser;
 use serde::Serialize;
 use worker::{
@@ -89,6 +89,11 @@ struct SpikeReport<'a> {
     queue_send: String,
     rate_limit: String,
     spamhaus: Vec<String>,
+    identity: identity::Identity,
+    trust: trust::TrustScore,
+    phishing: Vec<phishing::Finding>,
+    /// What the gate would do with no stored history (spike: logged, not acted on).
+    decision: gate::Decision,
     mta_domain: String,
     reason_len: usize,
 }
@@ -179,16 +184,59 @@ async fn run_spike(message: &ForwardableEmailMessage, env: &Env) -> String {
     // Spamhaus DQS over HTTPS: the client IP and sender domain, plus two listed test points
     // as a control (127.0.0.2 in ZEN, dbltest.com in DBL).
     let mut spamhaus = Vec::new();
-    let ip = trusted.as_ref().and_then(|t| t.remote_ip.clone());
-    let lookups = [
-        ip.map(|ip| format!("ZEN/{ip}")),
-        Some(format!("DBL/{mta_domain}")),
-        Some("ZEN/127.0.0.2".to_string()),
-        Some("DBL/dbltest.com".to_string()),
-    ];
-    for path in lookups.into_iter().flatten() {
-        spamhaus.push(format!("{path} -> {}", spamhaus_lookup(env, &path).await));
+    let ident = identity::Identity::from_message(&from, trusted.as_ref());
+    let mut ip_codes = Vec::new();
+    let mut dbl_codes = Vec::new();
+    if let Some(ip) = trusted.as_ref().and_then(|t| t.remote_ip.as_deref()) {
+        let path = format!("ZEN/{ip}");
+        let (line, codes) = spamhaus_lookup(env, &path).await;
+        spamhaus.push(format!("{path} -> {line}"));
+        ip_codes = codes;
     }
+    if let Some(d) = ident.sender_domain.as_deref() {
+        let path = format!("DBL/{d}");
+        let (line, codes) = spamhaus_lookup(env, &path).await;
+        spamhaus.push(format!("{path} -> {line}"));
+        dbl_codes = codes;
+    }
+
+    // Phase 2 core on live mail, with no stored history (every reputation is neutral).
+    let trust_score = trust::score(
+        &trust::TrustInputs {
+            ip_listing: trust::IpListing::from_codes(&ip_codes),
+            domain_listing: trust::DomainListing::from_codes(&dbl_codes),
+            auth: trusted.as_ref(),
+            ..Default::default()
+        },
+        &trust::TrustConfig::default(),
+    );
+    let from_header = parsed
+        .as_ref()
+        .and_then(|m| m.from())
+        .and_then(|a| a.first());
+    let reply_to = parsed
+        .as_ref()
+        .and_then(|m| m.reply_to())
+        .and_then(|a| a.first())
+        .and_then(|a| a.address());
+    let protected: Vec<&str> = domain_of(&to).into_iter().collect();
+    let findings = phishing::check(
+        &phishing::Message {
+            from_display: from_header.and_then(|a| a.name()).unwrap_or_default(),
+            from_address: from_header.and_then(|a| a.address()).unwrap_or(&from),
+            reply_to,
+            unknown_sender: true,
+            dmarc: trusted.as_ref().and_then(|t| t.dmarc.as_deref()),
+            dmarc_policy: trusted.as_ref().and_then(|t| t.dmarc_policy.as_deref()),
+            ..Default::default()
+        },
+        &protected,
+        &phishing::PhishingConfig::default(),
+    );
+    let decision = gate::decide(
+        phishing::apply(trust_score.score, &findings),
+        &gate::CostConfig::default(),
+    );
 
     let reason = challenge_reason(env, &token, &to);
     let report = SpikeReport {
@@ -206,6 +254,10 @@ async fn run_spike(message: &ForwardableEmailMessage, env: &Env) -> String {
         queue_send,
         rate_limit,
         spamhaus,
+        identity: ident,
+        trust: trust_score,
+        phishing: findings,
+        decision,
         mta_domain,
         reason_len: reason.len(),
     };
@@ -217,30 +269,35 @@ async fn run_spike(message: &ForwardableEmailMessage, env: &Env) -> String {
 }
 
 /// One Spamhaus DQS HTTPS lookup: `200` with return codes means listed, `404` means not.
-async fn spamhaus_lookup(env: &Env, path: &str) -> String {
+async fn spamhaus_lookup(env: &Env, path: &str) -> (String, Vec<u16>) {
     let Ok(key) = env.secret("SPAMHAUS_DQS_KEY").map(|k| k.to_string()) else {
-        return "no SPAMHAUS_DQS_KEY secret".into();
+        return ("no SPAMHAUS_DQS_KEY secret".into(), Vec::new());
     };
     let start = Date::now().as_millis();
     let headers = worker::Headers::new();
     if let Err(e) = headers.set("Authorization", &format!("Bearer {key}")) {
-        return format!("err {e}");
+        return (format!("err {e}"), Vec::new());
     }
     let mut init = worker::RequestInit::new();
     init.with_headers(headers);
     let url = format!("https://apibl.spamhaus.net/lookup/v1/{path}");
     let req = match worker::Request::new_with_init(&url, &init) {
         Ok(r) => r,
-        Err(e) => return format!("err {e}"),
+        Err(e) => return (format!("err {e}"), Vec::new()),
     };
     match worker::Fetch::Request(req).send().await {
         Ok(mut resp) => {
             let status = resp.status_code();
             let body = resp.text().await.unwrap_or_default();
             let ms = Date::now().as_millis() - start;
-            format!("{status} {} ({ms} ms)", body.trim())
+            let codes = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("resp").cloned())
+                .and_then(|r| serde_json::from_value::<Vec<u16>>(r).ok())
+                .unwrap_or_default();
+            (format!("{status} {} ({ms} ms)", body.trim()), codes)
         }
-        Err(e) => format!("err {e}"),
+        Err(e) => (format!("err {e}"), Vec::new()),
     }
 }
 

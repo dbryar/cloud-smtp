@@ -2,7 +2,12 @@
 //!
 //! This crate has no I/O and no Cloudflare Workers dependencies, so it is tested natively
 //! and can sit behind any front end (Email Workers today, a raw SMTP listener later).
-//! Reputation, trust, rules and phishing rules arrive in phase 2 (see `docs/design/`).
+//! Design: `docs/design/concepts/scoring-core/README.md`.
 
 pub mod auth;
 pub mod gate;
+pub mod identity;
+pub mod phishing;
+pub mod reputation;
+pub mod rules;
+pub mod trust;
