@@ -1,6 +1,6 @@
 # cloud-smtp (Edge Mail gateway) — Design Status
 
-**Current Round**: Round 7 — Round 6 scenario validation (full, all concepts) resolved; back on the validation plan, release recovery as phase 9
+**Current Round**: Round 8 — release recovery settled in design (consolidated, red-teamed twice); back on the validation plan
 **Last Updated**: 2026-12-07
 **Source**: "Edge Mail: Rust-on-Workers Redesign of cloud-smtp", rev 37 (https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq), archived in [archive/](archive/edge-mail-design-doc-rev37.txt), with the owner's answers of 2026-12-04 applied on top.
 
@@ -26,7 +26,7 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
 | [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks, then phase 9 (release recovery, tests R1–R6). H4, H6, H7 passed; H3 1 of 5; H5 testnet done; H1/H2 shadow period on nexustech until 2026-12-20 |
 | [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ✅ Built | x402 v2 on Base Sepolia via x402.org; Token DO; release by send_email. H4 passed (released 5.5 s after payment). Failed releases: see release-recovery |
-| [release-recovery](concepts/release-recovery/README.md) | 9 | 🔧 Plumbing | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ Design only | New in Round 5. Every paid message ends delivered or refunded to the payer, never both: settlement journal and on-chain reconciler, DLQ, a refund window (72 h) with risk-evaluated limits, deterministic refund nonces. Conflicts C1–C6 resolved this round. Gates production mainnet use |
+| [release-recovery](concepts/release-recovery/README.md) | 9 | 🔧 Plumbing | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ Design only | Round 8: consolidated into one design and red-teamed twice (2 Critical and 3 High, then 1 Critical and 1 High, all fixed). `PAY_DB` journal written first, with the quoted set; `settlement_id` per payer and network; copies staged before settlement; leases and compare-and-set transitions; possible deliveries go to an operator, never an automatic refund; refunds through facilitators (spike passed); risk controls with scoped breakers. Next: one verification pass, then Stable |
 
 Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 🔴 Exploring · ⚠️ Conflicting.
 
@@ -81,6 +81,24 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. ~~Which domains go first in shadow mode?~~ nexustech.com.au (2026-12-06).
 
 ## Recent Decisions
+- 2026-12-07 (Round 8): **Release recovery consolidated and red-teamed** ([release-recovery](concepts/release-recovery/README.md)).
+  - **Spike passed:** a public facilitator settles a transfer to an arbitrary address (tx `0x50f0bcb4…`), so refunds go through facilitators with no gas wallet of our own.
+  - **First review:** 2 Critical, 3 High, 8 Medium, 4 Low.
+  - **Second review:** 1 Critical, 1 High, 6 Medium, 4 Low.
+  - **All fixed in design.** Key changes:
+    - the journal is written first, insert-only, with the quoted set;
+    - `settlement_id` = keccak(network, asset, payer, nonce), because a nonce is unique only per payer;
+    - paid copies are staged before settlement;
+    - a lock tagged with the settlement;
+    - consumer leases and reclaim;
+    - compare-and-set on every transition;
+    - `outcome_unknown`, so a possible delivery goes to an operator and is never refunded automatically;
+    - the live flow never marks a submitted payment failed;
+    - a late-executed failed authorization is refunded;
+    - an `unrefundable` state for blocklisted payers;
+    - scoped breakers;
+    - no fixed lifecycle on `paid/`.
+  - **Interim risk in built code (R6-05):** the pay Worker reopens a token when the chain says "unused" right after a settle failure, though a facilitator could still broadcast before `validBefore`. Phase 9 step 1 removes it; it is exposed only on testnet.
 - 2026-12-07 (phase 8, first pass): **Internet-Draft updated to the built and validated design.**
   - **Challenge format and profiles:**
     - a self-identifying challenge text (`ECONFRI 402 price= token= pay=`, with the token field authoritative);
