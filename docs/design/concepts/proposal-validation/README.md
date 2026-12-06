@@ -1,7 +1,7 @@
 # proposal-validation
 
-**Level**: 🛣️ Highway · **Complexity**: 🟧 Complex · **Status**: 🟠 Evolving (Round 4) · **Phases**: 3, 5, 6, 8
-**Last Updated**: 2026-12-06
+**Level**: 🛣️ Highway · **Complexity**: 🟧 Complex · **Status**: 🟠 Evolving (Round 5) · **Phases**: 3, 5, 6, 8, 9
+**Last Updated**: 2026-12-07
 
 ## TL;DR
 
@@ -47,28 +47,37 @@ No separate store: this is a filter, and Cloudflare already keeps the logs. Ever
 
 ```mermaid
 flowchart TD
-    subgraph Now[Can start now]
-        H3[H3 bounce rendering<br/>across providers]
-        H7[H7 spoof test]
-        P5[Phase 5 pay Worker<br/>Base Sepolia]
+    subgraph Done[Done 2026-12-06]
+        H7[H7 spoof test ✅]
+        P5[Phase 5 pay Worker ✅]
+        H4[H4 pay and release once ✅]
+        H6[H6 reference sending agent ✅]
     end
-    subgraph Approval[Needs DNS go-ahead]
-        H1[H1/H2 shadow mode<br/>nexustech, 2 weeks]
-    end
-    P5 --> H4[H4 pay and release once]
-    P5 --> H5[H5 facilitator fees]
-    P5 --> H6[H6 reference sending agent]
+    H1[H1/H2 shadow mode<br/>nexustech, to 2026-12-20]
+    H3[H3 bounce rendering<br/>1 of 5 providers]
+    H5[H5 fees: testnet ✅<br/>one mainnet payment]
     H1 --> H8[H8 trajectory replay]
     H1 --> H9[H9 enforce, 2 weeks]
     H4 --> D[Phase 8: draft updated with results]
     H6 --> D
-    H9 --> D
     H3 --> D
+    H5 --> D
+    H8 --> D
+    H9 --> D
+    D --> R[Phase 9: release recovery<br/>DLQ, reconciler, refunds]
+    R --> M[Production use on mainnet]
 ```
 
-- **Start the shadow period first.** It takes two weeks of calendar time and runs in the background while everything else is built.
-- **H3 and H7 are quick** and need no code changes.
-- **Phase 5 unlocks H4–H6.** Testnet only until H5's single mainnet payment.
+- **The shadow period runs in the background** until 2026-12-20; H8 and H9 follow it.
+- **H3** needs the remaining providers (Outlook.com, Yahoo, iCloud, Fastmail) whenever accounts are to hand.
+- **H5's single mainnet payment** (0.0001 USDC) doesn't wait for phase 9: its exposure is negligible.
+- **Phase 9, [release-recovery](../release-recovery/README.md), is last** (owner, 2026-12-07). It gates production use on mainnet. Its tests, run on testnet:
+  - **R1:** an unverified forward destination (a permanent failure) moves to `refund_pending`; the refund is paid after the refund window and confirmed on-chain; the copy is never delivered.
+  - **R2:** a forced transient failure is retried past a short test deadline, then refunded.
+  - **R3:** a delivery that succeeds inside the refund window cancels the refund.
+  - **R4:** a resend after a refund is challenged again, not dropped (C3).
+  - **R5:** a Worker killed between settling and recording it: the reconciler finds the payment on-chain, releases the messages, and the payer isn't charged again (C2).
+  - **R6:** a wave of failures trips the circuit breaker, and no automatic refund is paid until it's cleared.
 
 ## Out of scope here
 
