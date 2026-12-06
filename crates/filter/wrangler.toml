@@ -1,26 +1,29 @@
 # Email Worker. Email Routing sends each zone's catch-all rule here (configured per zone,
 # not in this file). Binding design: docs/design/concepts/worker-topology/README.md.
-# IDs below are placeholders until the resources are created (phase 1).
 name = "edge-mail-filter"
 main = "build/index.js"
 compatibility_date = "2026-11-01"
+workers_dev = false   # email-only Worker: no HTTP endpoint
+preview_urls = false
 
 [build]
 command = "cargo install -q worker-build@^0.9 && worker-build --release"
 
 [vars]
-PAY_BASE_URL = "https://pay.example.invalid"
+# 402 link host per recipient domain ({domain} = the recipient's domain); see pay/wrangler.toml.
+PAY_LINK_TEMPLATE = "https://pay.{domain}"
+SPIKE_MODE = "true"   # phase 1 spike; remove before shadow mode
 
 [[d1_databases]]
 binding = "REP_DB"
 database_name = "edge-mail-rep"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "3dde6802-5637-48c0-9c93-9b048e71f4e6"
 migrations_dir = "../../migrations/rep"
 
 [[d1_databases]]
 binding = "DIR_DB"
 database_name = "edge-mail-dir"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "7e7d2837-0841-4cf7-a963-1db7b1bfe773"
 migrations_dir = "../../migrations/dir"
 
 [[r2_buckets]]
@@ -29,11 +32,11 @@ bucket_name = "edge-mail-messages"
 
 [[kv_namespaces]]
 binding = "CONFIG"
-id = "00000000000000000000000000000000"
+id = "55928d46282f40e78ea5618e002d4784"
 
 [[kv_namespaces]]
 binding = "CACHE"
-id = "00000000000000000000000000000001"
+id = "c9228a75ca994693a42e884e37a2b9a1"
 
 [[queues.producers]]
 binding = "DELIVER_QUEUE"
