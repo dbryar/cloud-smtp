@@ -10,7 +10,7 @@ Daniel Bryar, February 2026
 
 Email spam persists because the cost of sending a message is externalized to the receiver. Thirty years of technical countermeasures -- from content filters to cryptographic authentication -- have reduced spam's visibility without altering its economics. This paper argues that the only durable solution is to make unsolicited bulk email economically irrational at the protocol level.
 
-We propose a system where every sender begins with a neutral reputation and sends their first message for free. Subsequent messages are free as long as the sender maintains good standing. Only senders whose behavior triggers negative reputation signals -- spam complaints, content filter hits, bulk sending without engagement -- face an economic gate. The gate imposes a payment denominated in real currency on a convex curve: the worse the reputation, the higher the cost. Payment grants one delivery attempt but does not buy reputation. Reputation is earned only through recipient behavior (reads, replies, allowlisting).
+We propose a system where every sender begins with a neutral reputation and an authenticated sender sends their first message for free. Subsequent messages are free as long as the sender maintains good standing. Only senders whose behavior triggers negative reputation signals -- spam complaints, content filter hits, bulk sending without engagement -- face an economic gate. The gate imposes a payment denominated in real currency on a convex curve: the worse the reputation, the higher the cost. Payment grants one delivery attempt but does not buy reputation. Reputation is earned only through recipient behavior (reads, replies, allowlisting).
 
 Unlike proof-of-work (Hashcash, Penny Black), this system cannot be amortized by specialized hardware or botnets. Unlike sender certification (Goodmail, Bonded Sender), it requires no centralized intermediary. Unlike flat postage, it imposes zero cost on legitimate senders. The payment flows directly to the recipient's domain operator -- a reversal of the economic externality that makes spam profitable.
 
@@ -106,7 +106,7 @@ Every prior attempt at economic friction for email has failed for one of three r
 
 ### 3.1 Design Principles
 
-1. **First contact is free.** Unknown senders start at neutral reputation (score 50 on a 0-100 scale) and send without restriction. This is non-negotiable. Any system that gates first contact will fail to achieve adoption because it breaks a fundamental expectation of email.
+1. **First contact is free for authenticated senders.** Unknown senders start at neutral reputation (score 50 on a 0-100 scale). The gate uses a trust score that also weighs authentication, so a new sender that passes SPF, DKIM and DMARC scores 62.5 and sends without restriction. A new sender with SPF alone scores about 46 and pays a hundredth of a cent; one that passes neither SPF nor DKIM is refused before scoring. Any system that gates properly authenticated first contact will fail to achieve adoption because it breaks a fundamental expectation of email.
 
 2. **Payment is triggered only by bad behavior.** The gate activates when a sender's reputation drops below 50 as a result of their own actions: spam complaints, content filter hits, bounce rates, lack of engagement.
 
@@ -162,7 +162,7 @@ Sender MTA                              Receiving MX
 
 **Not by volume.** The cost is per-message and per-recipient. Sending to 1,000 recipients when gated costs 1,000x the per-message fee. At score 10 ($0.16/message), a campaign to 1,000,000 recipients costs $158,000. The economics of spam -- which depend on near-zero marginal cost -- collapse entirely.
 
-**Not by identity rotation.** A new identity starts at neutral (50) and sends the first message free. But the spammer gets exactly one free message per identity. After the first message triggers negative feedback, the identity is gated. Creating a million identities yields a million first messages -- but zero sustained campaigns.
+**Not by identity rotation.** A new authenticated identity starts at neutral (50) and sends the first message free. But the spammer gets exactly one free message per identity. After the first message triggers negative feedback, the identity is gated. Creating a million identities yields a million first messages -- but zero sustained campaigns.
 
 ### 3.4 Why Legitimate Senders Are Unaffected
 
@@ -206,7 +206,8 @@ The top of the curve is deliberately cheap. A sender whose score has slipped a l
 | Newsletter (100K opted-in subscribers) | 100,000 | above 50 | $0 |
 | B2B sales rep who slipped to 40 | 50 | 40 | $0.03 |
 | Spammer after one filtered message (see 3.6) | 10,000,000 | about 23 | about $150,000 |
-| Spammer after one complaint | 10,000,000 | below 5 | refused at any price |
+| Spammer after one complaint | 10,000,000 | 25 | about $100,000 |
+| Spammer after complaints from two recipients | 10,000,000 | below 5 | refused at any price |
 
 A spammer would happily pay $252 per million at score 45. The defence is that a spammer does not stay at 45.
 
@@ -218,12 +219,17 @@ The price only works if bad behaviour moves the score quickly. Reputation loss i
 |---|---|---|---|
 | Rule hit (5) | 36.4 ($0.0012) | 18.6 ($0.033) | below 5 (refused) |
 | Filtered as spam (10) | 22.8 ($0.015) | below 5 (refused) | — |
-| Recipient marks as spam (25) | below 5 (refused) | — | — |
-| Recipient blocks sender (50) | below 5 (refused) | — | — |
+| Recipient marks as spam (20, at most 25 points) | 25.0 ($0.0099) | below 5 (refused), if from a second recipient | — |
+| Recipient blocks sender (50, at most 25 points) | 25.0 ($0.0099) | below 5 (refused), if from a second recipient | — |
 
 Gain, by contrast, is linear and small (+1 delivered, +2 read, +5 replied or allowlisted), and payment adds nothing. A sender who pays to deliver mail that recipients don't want keeps falling down the curve until no price is offered. This is the economic bin: the only way out is mail that people want.
 
-The speed of this fall is the critical tuning parameter of the whole system. Too slow, and a spammer works the cheap end of the curve. Too fast, and one malicious complaint can exclude a legitimate sender. The base penalties above come from the reference implementation and will be tuned against live traffic (see the [design status](design/STATUS.md)). A receiving domain can also weight complaints by the complainer's own history.
+The speed of this fall is the critical tuning parameter of the whole system. Too slow, and a spammer works the cheap end of the curve. Too fast, and one malicious complaint can exclude a legitimate sender. Two rules balance it:
+
+- **A complaint from a person takes at most 25 points.** One recipient can push a new sender down to 25, where the price is about a cent, but not out.
+- **Each recipient counts once.** Repeat complaints from the same recipient about the same sender change nothing. A spammer mails many people, so complaints from a second recipient arrive quickly and finish the job. A legitimate sender with one unhappy recipient pays a cent until good outcomes lift the score again.
+
+Filtering by the receiving system is not capped: it is not one person's opinion. All of these values are per-domain configuration, and weighting complaints by the complainer's own history is a later refinement (see the [design status](design/STATUS.md)).
 
 This is not a bug -- it is the entire point. Economic friction that scales with volume and inversely with engagement is the precise mechanism that distinguishes spam from legitimate email.
 
@@ -307,7 +313,7 @@ An Internet-Draft proposing an SMTP extension keyword (`ECONFRI`) for advertisin
 
 ### "This is a paywall on email."
 
-No. First contact is free. Payment is triggered only by the sender's own bad behavior. A sender who sends wanted email never encounters the gate. This is closer to a traffic fine than a toll booth -- you only pay if you break the rules.
+No. First contact from an authenticated sender is free. Payment is triggered only by the sender's own bad behavior. A sender who sends wanted email never encounters the gate. This is closer to a traffic fine than a toll booth -- you only pay if you break the rules.
 
 ### "Spammers will just create infinite identities."
 

@@ -15,13 +15,13 @@ Traditional defenses (SPF, DKIM, DMARC, content filtering) are reactive and post
 
 This proposal introduces **economic friction at RCPT TO** -- but only after a sender has demonstrated bad behavior.
 
-**Design principle:** First contact is always free. Abuse triggers economic consequences.
+**Design principle:** First contact from an authenticated sender is always free. Abuse triggers economic consequences.
 
 ---
 
 ## 2. Core Concept
 
-Every sender starts at **neutral reputation (50/100)**. First contact is accepted with no gate, no payment, no friction.
+Every sender starts at **neutral reputation (50/100)**. The gate uses a trust score that also weighs authentication: a new sender passing SPF, DKIM and DMARC scores 62.5, so first contact is accepted with no gate, no payment, no friction. Partial authentication (SPF alone) scores about 46, a hundredth of a cent.
 
 What happens next depends entirely on what the sender does with that opportunity.
 
@@ -190,7 +190,7 @@ A weekly compaction job materializes lazy decay and prunes near-neutral scores (
 
 ## 6. Critical Design Constraints
 
-### 1. First contact must always be free.
+### 1. First contact from an authenticated sender must always be free.
 
 Unknown senders start at 50. No payment. No friction. Non-negotiable.
 

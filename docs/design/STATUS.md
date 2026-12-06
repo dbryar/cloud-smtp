@@ -1,7 +1,7 @@
 # cloud-smtp (Edge Mail gateway) — Design Status
 
-**Current Round**: Round 2 — owner decisions applied; Phase 0 scaffold built
-**Last Updated**: 2026-12-04
+**Current Round**: Round 3 — phase 1 spikes done; phase 2 scoring core built
+**Last Updated**: 2026-12-06
 **Source**: "Edge Mail: Rust-on-Workers Redesign of cloud-smtp", rev 37 (https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq), archived in [archive/](archive/edge-mail-design-doc-rev37.txt), with the owner's answers of 2026-12-04 applied on top.
 
 ## Scope
@@ -22,7 +22,7 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [challenge-flow](concepts/challenge-flow/README.md) | 3–5 | 🛣️ Highway | 🟥 Critical | ✅ | 🟠 Evolving | 🟠 Uncertain | ⏸️ | **Option C decided**; hold ≤ 7 d hard cap, 72 h default. Spike: reject text in DSN |
 | [delivery](concepts/delivery/README.md) | 1–3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟠 Uncertain | ⏸️ | **Per domain**; API → storage Worker is the end state, forward → legacy server only for migration |
 | [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | Mostly settled by the source doc |
-| [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ⏸️ | Reputation, trust, rules, phishing rules |
+| [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | One trust score drives the gate; complaints capped at 25 and counted once per recipient. Reputation, identity (PSL), trust, rules (`header_contains` evaluated), phishing, `gate::decide` |
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
 | [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | First rail proposed: x402, USDC on Base. Spike: facilitator minimums |
 
@@ -76,6 +76,8 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. Which domains go first in shadow mode?
 
 ## Recent Decisions
+- 2026-12-06 (Round 3): The five-signal trust score is the gate score, with reputation as signals. First contact is free for authenticated senders (62.5 with SPF + DKIM + DMARC); SPF alone pays about $0.0002.
+- 2026-12-06 (Round 3): A complaint from a person takes at most 25 points, and each recipient counts once per sender. Two recipients complaining puts a new sender below the reject floor.
 - 2026-12-06: `legacy/go/` deleted. It's in git history (last present at `52a8260`).
 - 2026-12-06 (Round 3): Greylist at the edge for new or unknown senders, using the thrown-error 4xx. The triplet is keyed on the DMARC domain, or the client /24 or /64. The legacy server's greylisting and postscreen after-220 tests get turned off. See filter-pipeline.
 - 2026-12-06 (Round 3): challenge-flow is a hybrid of C and D. DMARC pass gets a temporary failure plus one `reply()` with the 402 link, and the sender's server keeps the message. Anything else gets `setReject` with the 402 reason plus a held copy (C). C stays as a fallback switch.
