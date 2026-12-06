@@ -340,24 +340,50 @@ Table of Contents
         -  Accepted payment methods
         -  Wallet address or payment destination
         -  Token expiry time
-        A request from a web browser receives an explanation that
-        the message awaits payment and that payment can only be
-        made through the service that sent it.  The endpoint MUST
-        NOT offer a person a way to pay directly.
-
    (b)  On POST with valid payment proof, marks the token as
-        paid and returns 200 OK.  The POST MUST be authenticated
-        as the sending service for the token's MTA domain, with a
-        signature verifiable by a key that domain publishes in
-        DNS (for example, HTTP Message Signatures [RFC9421] with a
-        key published under "_econfri" at the MTA domain).  The
-        endpoint MUST refuse payment that is not so authenticated.
+        paid and returns 200 OK.
 
-   Requiring the sending service to make the payment means money
-   moves only when a service pays for mail it actually sent, after
-   its own user confirms in that service's own interface (Section
-   11.7).  A link in a bounce message, or a forged one, cannot by
-   itself lead anyone to pay.
+6.2.1.  Payment by the Sending Service
+
+   A sending service declares support for this extension by
+   publishing a payment key in DNS at its MTA domain (for example,
+   under "_econfri", for HTTP Message Signatures [RFC9421]).  For
+   a token whose MTA domain publishes such a key, the endpoint
+   MUST accept payment only in a POST signed with that key, and
+   MUST NOT offer a person a way to pay directly.  A person
+   following the link from a bounce is told that the payment can
+   only be made through the service that sent the message.
+
+   Before it presents a challenge to its user, a sending service
+   that has published a key MUST match the challenge to a message
+   it sent for that user: it recomputes the token from the queued
+   or sent message (Section 7.4).  It MUST NOT present a challenge
+   it cannot match, which includes every challenge in backscatter
+   and every forged one.  It presents the challenge in its own
+   interface, next to the message, and pays only after its user
+   confirms (Section 11.7).
+
+6.2.2.  Direct Payment (Transitional)
+
+   For a token whose MTA domain does not publish a payment key,
+   the endpoint MAY let a person pay directly from the link in
+   the bounce message.  This lets early deployments work before
+   sending services support the extension.  A direct-payment
+   page:
+
+   -  MUST be served from the recipient's domain (Section 6.1);
+   -  MUST show the recipient address, the time the message was
+      received, the price and the token's expiry, so that the
+      person can recognize a message they actually sent;
+   -  MUST NOT exceed ECONFRI-MAX-PRICE (Section 11.6);
+   -  SHOULD hand payment off to the person's own wallet or to a
+      recognized payment processor, rather than collecting card
+      details itself.
+
+   Direct payment ends for each sending service when it publishes
+   a payment key (Section 6.2.1), so it is retired service by
+   service as adoption grows.  Section 11.8 explains why it must
+   not outlast the transition.
 
    The specific payment mechanisms (cryptocurrency, card payment,
    ACH, Lightning Network, etc.) are out of scope for this
@@ -537,9 +563,8 @@ Table of Contents
    -  After the MTA's retry limit is reached, a bounce is
       generated to the sender
    -  A human reading the bounce message can follow the
-      challenge URI to learn why the message was not delivered,
-      but can pay only through a sending service that implements
-      this extension (Section 6.2)
+      challenge URI and, while their sending service does not
+      support this extension, pay directly (Section 6.2.2)
 
    This degraded mode is intentional.  The system is designed to
    work without universal adoption.
@@ -674,11 +699,12 @@ Table of Contents
    SHOULD present a challenge to their user in their own
    interface rather than as a bare link in a bounce.
 
-   A sending service MUST obtain its user's confirmation in its
-   own interface before paying a challenge for that user's
-   message, except where the user has configured automatic
-   payment within limits.  The service's interface, not a link in
-   a message, is the only place a person pays.
+   A sending service that has published a payment key (Section
+   6.2.1) MUST obtain its user's confirmation in its own
+   interface before paying a challenge for that user's message,
+   except where the user has configured automatic payment within
+   limits.  For that service's users, the service's interface,
+   not a link in a message, is the only place to pay.
 
 11.8.  Toll Receivers and Bounce Amplification
 
@@ -716,9 +742,17 @@ Table of Contents
    abused for backscatter, and reputation poisoning) found that
    receiver-side rules (Sections 4.4 and 11.6) remove the attacks
    that use honest receivers, but only payment through the sending
-   service's own interface (Sections 6.2 and 11.7) removes the
-   advantage a toll receiver gains from genuine bounces.  Measured
-   validation is future work.
+   service's own interface (Sections 6.2.1 and 11.7) removes the
+   advantage a toll receiver gains from genuine bounces.
+
+   Direct payment (Section 6.2.2) adds little risk while paying
+   from a bounce link is unusual.  The risk grows if receivers
+   adopt this extension faster than sending services do: people
+   learn to pay from bounce links, and a toll receiver's page
+   becomes the expected place to pay.  Sending services SHOULD
+   therefore publish a payment key and match challenges to sent
+   mail as soon as they see challenges in their users' bounces.
+   Measured validation is future work.
 
 
 12.  IANA Considerations

@@ -57,6 +57,21 @@ Negative excess means fewer than today (provider suppression also catches today'
 | P3 | 0.0% (0.0%–0.0%) |
 | P4 | 0.0% (0.0%–0.0%) |
 
+### Transition: direct payment until the sender's provider supports ECONFRI
+
+Rows: how normal paying from a bounce link has become (grows with receiver adoption).
+Columns: share of senders whose provider has published ECONFRI support, so they pay
+only in its UI, matched to sent mail (P3 rules); the rest pay directly from the link
+(P1 receiver-side rules). Median excess card captures per 1,000,000 attack messages.
+
+| Habit normal \ provider adoption | 0% | 25% | 50% | 75% | 90% | 100% |
+|---|---|---|---|---|---|---|
+| 5% | 5,338 | 6,561 | 7,728 | 8,906 | 9,638 | 10,128 |
+| 25% | 32,831 | 27,279 | 21,701 | 15,871 | 12,383 | 10,128 |
+| 50% | 79,002 | 61,980 | 44,925 | 27,685 | 17,082 | 10,128 |
+| 75% | 138,076 | 106,367 | 74,509 | 42,608 | 23,166 | 10,128 |
+| 100% | 210,079 | 160,233 | 110,448 | 60,548 | 30,616 | 10,128 |
+
 ### Card captures, all scenarios, excess over today
 
 | Policy | Excess cards captured | Excess value to scammers |

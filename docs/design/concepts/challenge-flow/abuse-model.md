@@ -104,8 +104,26 @@ In scenario C, the toll domain's bounces reach your users in the same numbers as
   - 11.6 (c): SPF plus aligned DKIM.
   - 11.7: confirmation happens in the provider's own interface.
   - 11.8: summarises the model.
-- **For phase 5 (pay-worker):** no payment form for people. `GET /t/{token}` explains, for a browser. `POST /t/{token}/pay` accepts only a payment signed by the sending service. This replaces the earlier "HTML for people" pay page.
-- **Accepted consequence (owner, Round 3):** until providers support ECONFRI, a challenged sender can't pay at all, so a challenge works as a reject with an explanation. "If the service doesn't handle it, then that is on the service provider."
+- **Transition (owner, Round 3): keep the payable link in the bounce for the early days.** "A legitimate user will, in the early days, possibly see a 'you need to pay' and a URL … they may go and use that URL to get their email through. In a future where ECONFRI is mainstream, the sending server must support the NDR and match it against a legitimate sent email before presenting a payment message to the user."
+  - The switch is **per sending service**. A token is payable directly from the link until its MTA domain publishes an ECONFRI payment key. From then on, only that service can pay (signed), after matching the bounce to mail it sent and getting its user's confirmation.
+  - The direct page shows enough for the sender to recognize their own message, and it hands off to a wallet or a recognized processor rather than taking card details.
+  - Draft 6.2.1 and 6.2.2; pay-worker phase 5.
+
+## The transition
+
+How much the direct-payment period costs depends on two things: how normal paying from a bounce link has become, which grows with *receiver* adoption, and the share of senders whose provider has switched to matched payment (*provider* adoption). Median excess card captures per 1,000,000 attack messages (`model/results.md`):
+
+| Habit normal \ provider adoption | 0% | 25% | 50% | 75% | 90% | 100% |
+|---|---|---|---|---|---|---|
+| 5% (early days) | 5,338 | 6,561 | 7,728 | 8,906 | 9,638 | 10,128 |
+| 25% | 32,831 | 27,279 | 21,701 | 15,871 | 12,383 | 10,128 |
+| 50% | 79,002 | 61,980 | 44,925 | 27,685 | 17,082 | 10,128 |
+| 75% | 138,076 | 106,367 | 74,509 | 42,608 | 23,166 | 10,128 |
+| 100% | 210,079 | 160,233 | 110,448 | 60,548 | 30,616 | 10,128 |
+
+- **Early days are fine.** While pay links in bounces are rare, a toll domain has no habit to exploit. The excess (about 5,000) is about what remains in the provider-only end state (about 10,000; that figure assumes a fixed residual habit, so the two aren't directly comparable).
+- **The danger is receivers outpacing providers** (bottom left): people learn to pay from bounce links while their providers don't yet match bounces to sent mail.
+- **Keeping to the diagonal:** the per-provider switch moves a large provider's whole user base at once. The draft tells sending services to switch as soon as challenges show up in their users' bounces (11.8). Measuring adoption on both sides is part of the open spike.
 
 ## Limits
 

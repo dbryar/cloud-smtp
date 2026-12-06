@@ -68,10 +68,19 @@ def draw(rng):
     return {k: rng.triangular(lo, hi, mode) for k, (lo, mode, hi) in P.items()}
 
 
-def scenarios(x, policy):
-    """Harm per scenario. Returns {scenario: (today, econfri)} for each metric."""
+def lerp(a, b, t):
+    return a + (b - a) * t
+
+
+def scenarios(x, policy, norm=1.0):
+    """Harm per scenario. Returns {scenario: (today, econfri)} for each metric.
+
+    `norm` (0..1) is how normal "pay from the link in your bounce" has become, which grows
+    with receiver adoption: 0 = nobody has seen one, 1 = everyone expects them. It scales
+    the direct-payment paths (P0, P1) between today's behaviour and the full habit.
+    """
     p = POLICIES.index(policy)
-    uplift = 1 + x["uplift"] if p < 2 else 1.0  # P2+: the genuine flow never asks for a card on a page
+    uplift = 1 + x["uplift"] * norm if p < 2 else 1.0  # P2+: the genuine flow never asks for a card on a page
     out = {}
 
     # A. Forged "your email was rejected, pay here" sent directly by the scammer.
@@ -84,7 +93,9 @@ def scenarios(x, policy):
     #    Today the same operator can already put a phishing URL in its reject text.
     today = N * x["d_ndr"] * x["click_url_today"] * x["submit_phish"]
     if p < 2:  # paying on the linked page is the expected step, so conversion is high
-        cards = N * x["d_ndr"] * x["click_own_econfri"] * x["submit_expected"]
+        click = lerp(x["click_url_today"], x["click_own_econfri"], norm)
+        submit = lerp(x["submit_phish"], x["submit_expected"], norm)
+        cards = N * x["d_ndr"] * click * submit
         toll = 0.0
     else:  # the expected step is "confirm in your provider"; a card form is abnormal
         # P2: people still reach the explainer by clicking the bounce link, so clicking
@@ -104,7 +115,8 @@ def scenarios(x, policy):
     today = N * x["d_backscatter"] * x["click_url_today"] * x["submit_phish"]
     reqs = N * x["d_backscatter"]
     if p < 2:
-        cards = reqs * x["click_backscatter"] * x["submit_expected"]
+        click = lerp(min(x["click_backscatter"], x["click_url_today"]), x["click_backscatter"], norm)
+        cards = reqs * click * lerp(x["submit_phish"], x["submit_expected"], norm)
     else:  # no sent message to match, so the provider path can't pay; card form is abnormal
         base = min(x["click_backscatter"], x["click_url_today"])
         habit = 1.0 if p == 2 else x["residual_habit"]
@@ -198,6 +210,29 @@ def main():
     for pol in POLICIES:
         m, lo, hi = summarize([poisoning(x, pol) for x in samples])
         print(f"| {pol} | {m:.1%} ({lo:.1%}–{hi:.1%}) |")
+    print()
+
+    print("### Transition: direct payment until the sender's provider supports ECONFRI\n")
+    print("Rows: how normal paying from a bounce link has become (grows with receiver adoption).")
+    print("Columns: share of senders whose provider has published ECONFRI support, so they pay")
+    print("only in its UI, matched to sent mail (P3 rules); the rest pay directly from the link")
+    print("(P1 receiver-side rules). Median excess card captures per 1,000,000 attack messages.\n")
+    shares = (0.0, 0.25, 0.5, 0.75, 0.9, 1.0)
+    print("| Habit normal \\ provider adoption | " + " | ".join(f"{v:.0%}" for v in shares) + " |")
+    print("|---|" + "---|" * len(shares))
+    for norm in (0.05, 0.25, 0.5, 0.75, 1.0):
+        cells = []
+        for share in shares:
+            tot = []
+            for x in samples:
+                direct, mediated = scenarios(x, "P1", norm), scenarios(x, "P3")
+                tot.append(sum(
+                    (1 - share) * (direct[k]["cards"][1] - direct[k]["cards"][0])
+                    + share * (mediated[k]["cards"][1] - mediated[k]["cards"][0])
+                    for k in direct
+                ))
+            cells.append(fmt(summarize(tot)[0]))
+        print(f"| {norm:.0%} | " + " | ".join(cells) + " |")
     print()
 
     print("### Card captures, all scenarios, excess over today\n")

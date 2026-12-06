@@ -7,14 +7,17 @@
 
 The pay Worker is a fetch Worker that answers HTTP 402 in the x402 style. It runs payment adapters behind a trait (mock first) and owns the `Token` Durable Object, so paying and consuming a token is one atomic step. No Go route compatibility is required.
 
-> **Round 3 (2026-12-06), from the [abuse model](../challenge-flow/abuse-model.md):** no payment form for people. `GET /t/{token}` gives a browser an explanation ("this message awaits payment; only the service that sent it can pay"), with no way to pay. `POST /t/{token}/pay` accepts payment only when it's signed by the sending service for the token's MTA domain, with a key published in DNS (e.g. RFC 9421 HTTP Message Signatures, `_econfri` selector). People pay in their own provider's interface. Without this, a toll domain gets the full conversion of a checkout page delivered inside genuine bounces.
+> **Round 3 (2026-12-06), from the [abuse model](../challenge-flow/abuse-model.md) and the owner:** two payment paths, chosen per token by its MTA domain.
+> - **Direct (transitional):** the link in the bounce opens a page where a person can pay, as in the phase 1–2 tests. Draft 6.2.2: served from the recipient domain; it shows the recipient, the time received, the price and the expiry so the sender recognizes their own message; capped at $1; it hands off to a wallet or a recognized processor rather than taking card details itself.
+> - **Sending service (end state):** if the token's MTA domain publishes an ECONFRI payment key (`_econfri`, RFC 9421 HTTP Message Signatures), direct payment is refused. `POST /t/{token}/pay` must be signed with that key, and a browser only gets an explanation. The sending service matches the bounce to mail it sent before showing its user anything (draft 6.2.1).
+> - Direct payment retires provider by provider as each one publishes its key.
 
 ## Design sketch
 
 | Route | Returns |
 |---|---|
-| `GET /t/{token}` | 402 + price, currency, adapters, expiry (JSON for sending services); an explanation with no payment option for browsers; 200 once paid |
-| `POST /t/{token}/pay` | Sending-service-signed payment proof only; 200 and release/whitelist-once on verify |
+| `GET /t/{token}` | 402 + price, currency, adapters, expiry (JSON for sending services); for browsers, the direct-payment page, or an explanation only if the sender's service publishes a key; 200 once paid |
+| `POST /t/{token}/pay` | Payment proof (signed by the sending service when its MTA domain publishes a key); 200 and release/whitelist-once on verify |
 
 `Token` DO states: `pending → paid → consumed`, or `expired` after 7 days. On `paid`, what happens depends on [challenge-flow](../challenge-flow/README.md): release the held copy to delivery (B, C), or mark the token so the next send passes (A, C).
 
