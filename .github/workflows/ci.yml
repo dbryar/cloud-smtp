@@ -41,6 +41,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: oven-sh/setup-bun@v2
       - run: cargo build -p edge-mail-${{ matrix.worker }} --target wasm32-unknown-unknown --release
+      # wrangler.toml isn't committed: render it from the template. Real values come from
+      # repository secrets; anything unset (e.g. a pull request from a fork) gets a
+      # placeholder, which is enough for a dry run. See DEPLOY.md.
+      - name: Render wrangler.toml
+        env:
+          REP_DB_ID: ${{ secrets.REP_DB_ID }}
+          DIR_DB_ID: ${{ secrets.DIR_DB_ID }}
+          CONFIG_KV_ID: ${{ secrets.CONFIG_KV_ID }}
+          CACHE_KV_ID: ${{ secrets.CACHE_KV_ID }}
+          PAY_WALLET_ADDR: ${{ secrets.PAY_WALLET_ADDR }}
+          PAY_CUSTOM_DOMAIN: ${{ secrets.PAY_CUSTOM_DOMAIN }}
+          PAY_ALIAS_DOMAINS: ${{ secrets.PAY_ALIAS_DOMAINS }}
+        run: bun scripts/render-wrangler.ts ${{ matrix.worker }} --placeholders
       - name: wrangler deploy --dry-run
         working-directory: crates/${{ matrix.worker }}
         run: bunx wrangler@4 deploy --dry-run --outdir dist

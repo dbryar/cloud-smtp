@@ -122,8 +122,11 @@ Needs a stable Rust toolchain with the `wasm32-unknown-unknown` target, and [bun
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+bun scripts/render-wrangler.ts --placeholders        # writes the gitignored wrangler.toml files
 cd crates/filter && bunx wrangler deploy --dry-run   # same for crates/pay
 ```
+
+The Wrangler configs are generated from committed templates, so each deployment keeps its own resource IDs and domains out of the repo. [DEPLOY.md](DEPLOY.md) explains how to set up and deploy your own copy.
 
 ## Documentation
 
