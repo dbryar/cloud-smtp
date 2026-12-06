@@ -19,14 +19,15 @@ routes = [
 command = "cargo install -q worker-build@^0.9 && worker-build --release"
 
 [vars]
-# x402 rail: USDC on Base Sepolia (testnet) through the public x402.org facilitator.
+# x402 rail: USDC on Base Sepolia (testnet) through public facilitators.
 # The receiving address is a testnet-only key kept outside the repo.
 X402_NETWORK = "eip155:84532"
 X402_ASSET = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
 X402_ASSET_NAME = "USDC"
 X402_ASSET_VERSION = "2"
 WALLET_ADDR = "0x4Ee77A303Cc9cd06b5193065bd0D15D66c360297"
-FACILITATOR_URL = "https://x402.org/facilitator"
+# Tried in order; settlement fails over to the next (H5: a public facilitator ran out of gas).
+FACILITATOR_URL = "https://x402.org/facilitator,https://facilitator.payai.network"
 
 [[d1_databases]]
 binding = "REP_DB"

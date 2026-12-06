@@ -25,3 +25,6 @@ crates/*/build/
 
 # Local-only backups and notes
 .local/
+
+# JS dependencies
+node_modules/

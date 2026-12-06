@@ -9,6 +9,7 @@ pub mod config;
 pub mod feedback;
 pub mod gate;
 pub mod greylist;
+pub mod httpsig;
 pub mod identity;
 pub mod lists;
 pub mod phishing;
