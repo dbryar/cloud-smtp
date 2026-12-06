@@ -27,6 +27,8 @@ pub struct AuthResults {
     pub dkim_domain: Option<String>,
     /// `header.from` from the DMARC clause.
     pub dmarc_from: Option<String>,
+    /// The From domain's published DMARC policy (`policy.dmarc`: none, quarantine, reject).
+    pub dmarc_policy: Option<String>,
 }
 
 /// Parses the trusted results from all `Authentication-Results` values, topmost first.
@@ -80,6 +82,7 @@ pub fn parse_trusted<S: AsRef<str>>(values_topmost_first: &[S]) -> Option<AuthRe
             "dmarc" if out.dmarc.is_none() => {
                 out.dmarc = Some(result);
                 out.dmarc_from = prop("header.from");
+                out.dmarc_policy = prop("policy.dmarc").map(|p| p.to_ascii_lowercase());
             }
             _ => {}
         }
@@ -142,6 +145,7 @@ mod tests {
         assert_eq!(r.spf.as_deref(), Some("pass"));
         assert_eq!(r.spf_helo.as_deref(), Some("none"));
         assert_eq!(r.spf_mailfrom.as_deref(), Some("a@example.com"));
+        assert_eq!(r.dmarc_policy.as_deref(), Some("none"));
     }
 
     #[test]

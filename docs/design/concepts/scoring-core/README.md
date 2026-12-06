@@ -1,23 +1,32 @@
 # scoring-core
 
-**Level**: 🏘️ Neighborhood · **Complexity**: 🟨 Moderate · **Status**: 🟡 Stable (Round 1) · **Phase**: 2
-**Last Updated**: 2026-12-04
+**Level**: 🏘️ Neighborhood · **Complexity**: 🟨 Moderate · **Status**: 🟡 Stable (Round 3) · **Phase**: 2
+**Last Updated**: 2026-12-06
 
 ## TL;DR
 
-`crates/core` is pure Rust with no I/O, tested natively. It holds reputation (sender, domain, IP, composite), asymmetric dynamics, lazy decay, the five-signal trust scorer, the rule engine, and new phishing rules. The old Go code in `legacy/go/internal/{reputation,trust}` (removed; read it with `git show 52a8260:legacy/go/internal/reputation/dynamics.go` and similar) is a **reference for behaviour, not a contract**: no requirement to match it test for test.
+`crates/core` is pure Rust with no I/O, tested natively. It turns what the filter knows about a message into **one trust score (0–100) that drives the 402 gate**. Reputation dynamics, identity, the trust scorer, recipient rules and phishing checks all live here. The filter (phase 3) does the lookups and writes. The old Go code (`git show 52a8260:legacy/go/internal/reputation/dynamics.go` and its neighbours) is a reference for behaviour, not a contract.
 
-## Carried over (from the Go design, now intent rather than parity)
-- Asymmetric dynamics: linear gain, convex loss.
-- Lazy decay: 90-day half-life, no upward decay at or below 20.
-- Trust levels: verified 80+, trusted 60+, neutral 40+, suspicious 20+, blocked under 20. A blocked user is forced to 0, an allowed user to 100.
-- Weights: ip 0.20, domain 0.25, auth 0.25, sender history 0.20, user override 0.10 (from KV `config:v1`).
-- Identity bound to the DKIM key fingerprint first, then domain, then address, then IP.
+## Owner decisions (Round 3, 2026-12-06)
 
-## Changes
-- Rule `header_contains` is now evaluated. Go parsed it but never evaluated it.
-- Rule actions `allow | block | quarantine | tag | flag` get a defined effect; see the source doc's rule actions table. Under delivery-forward, `tag` and `flag` become `X-` headers.
-- New phishing rules, each a negative signal rather than a block: display-name spoof, lookalike domain (punycode, mixed script, edit distance 1–2), Reply-To mismatch from an unknown sender, link text vs href mismatch, DMARC fail on p=reject/quarantine, risky attachment types.
+1. **One score.** The five-signal trust score is the gate score. Stored reputation feeds it as signals. The Go code gated on reputation alone and used the trust score only for rules. Consequence: first contact is free **for authenticated senders**. The whitepaper, concept and README say so.
+2. **Complaints are capped and counted once per recipient.** A complaint from a person (`user_spam`, `user_blocked`) takes at most 25 points. A repeat from the same recipient about the same sender changes nothing. Pipeline outcomes (`filtered`, `rule_blocked`) are not capped. Weighting complaints by the complainer's own history is a later refinement.
 
-## Done when (phase 2)
-Unit tests cover each behaviour above, using the Go tests as a source of cases where useful.
+## Modules
+
+| Module | What it does |
+|---|---|
+| `reputation` | `delta`/`apply` for outcomes: linear gain (+1 delivered, +2 read, +3 replied, +5 allowlisted); convex loss `base · e^(2(1 − s/100))` with bases 5 rule, 10 filtered, 20 spam report, 50 block; complaint cap and dedupe. `decay`: 90-day half-life toward 50, none at or below 20. All in `DynamicsConfig` |
+| `identity` | Reputation keys from the envelope and Cloudflare's auth results. Sending system = organizational domain of DKIM `d=` if DKIM passed, else of the SPF mail-from if SPF passed. Sender domain from DMARC `header.from`, else the envelope. Organizational domains come from the Public Suffix List (`psl`), replacing Go's hard-coded list of 11 suffixes. IPv6 is keyed by its /64 |
+| `trust` | Weighted signals: IP 0.20, domain 0.25 (composite score first, then domain), auth 0.25 (SPF 33 + DKIM 33 + DMARC 34), sender 0.20, user 0.10. A recipient's block or allow forces 0 or 100. Spamhaus: DROP forces 0; SBL/XBL/CSS zero the IP signal and DBL zeroes the domain signal, and either caps the total at 45 (always pays); PBL/AuthBL cap the IP signal at 30; a DBL "abused legit" listing caps the domain signal at 30 |
+| `rules` | `rules` rows: `from_contains`, `domain_equals`, `subject_contains`, **`header_contains`** (now evaluated: `"Name: text"` or `"Name"`), `score_below`/`score_above`, AND or OR. Highest priority wins; at equal priority the recipient's own rule beats a global one. Unknown trigger fields are an error, not a silent skip |
+| `phishing` | Findings that each subtract points (none blocks alone): display-name spoof (15), lookalike domain by edit distance ≤ 2 or same name on another suffix (25), punycode or mixed-script domain (15), Reply-To to another organization from an unknown sender (10), link text vs target mismatch (15), DMARC fail where the policy is quarantine or reject (25), risky attachment types (15). `protected` = the recipient's domains plus operator-listed brands |
+| `gate` | `decide(score)`: accept at 50+, challenge with `price()` from the reject floor (5) up to 50, reject below 5 |
+
+New-sender trust scores with no history: SPF + DKIM + DMARC pass → 62.5 (free); SPF + DKIM, DMARC fail → 54 (free); SPF only → 45.75 ($0.0002); neither → refused by Cloudflare before the Worker runs.
+
+## Open
+- Where a sender's own score updates happen (feedback consumer, phase 3), and how `repeat_complaint` is looked up (`feedback_events` by sender and recipient).
+- DKIM key fingerprint as the strongest identity needs a DNS lookup over HTTPS; deferred.
+- Protected brand list: where operators set it (`config:v1` or `DIR_DB`).
+- Wasm size: the filter grew from 212 to 567 KiB gzipped with `psl` and `idna`. Fine for now (limit 3 MB free, 10 MB paid).

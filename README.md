@@ -29,7 +29,7 @@ Two things changed.
 
 | Sender score (0 to 100) | Price per message |
 |---|---|
-| 50 and above (new senders start here) | **free** |
+| 50 and above (new, fully authenticated senders start at 62.5) | **free** |
 | 45 | $0.00025 |
 | 40 | $0.00063 |
 | 20 | $0.025 |
