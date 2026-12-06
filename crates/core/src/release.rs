@@ -4,22 +4,37 @@
 //! is sent again by the pay Worker from an address on the recipient's domain. The
 //! original sender's DKIM signature can't survive that, so the From is rewritten the way
 //! mailing lists do it for DMARC: the original sender moves to Reply-To and
-//! Original-From (RFC 5703), and everything else, the body included, is kept byte for byte.
+//! `X-Original-From`. The body is kept byte for byte.
+//!
+//! Cloudflare's `send_email` accepts only an allowlist of header fields and refuses the
+//! whole message otherwise ("invalid headers set"; see
+//! developers.cloudflare.com/email-service/reference/headers/). Trace and authentication
+//! fields (`Received`, `DKIM-Signature`, `ARC-*`, `Authentication-Results`) and the
+//! sender's own extension fields are therefore dropped, not copied.
 
-/// Header fields dropped from the released copy: the old From and anything whose
-/// signature or meaning breaks when the message is sent again.
-const DROP: &[&str] = &[
-    "from",
-    "sender",
-    "return-path",
-    "dkim-signature",
-    "x-google-dkim-signature",
-    "arc-seal",
-    "arc-message-signature",
-    "arc-authentication-results",
-    "authentication-results",
-    "received-spf",
-    "delivered-to",
+/// Header fields kept from the original: the message structure, addressing, threading
+/// and display fields Cloudflare allows. Everything else is dropped.
+const KEEP: &[&str] = &[
+    "date",
+    "message-id",
+    "to",
+    "cc",
+    "subject",
+    "reply-to",
+    "mime-version",
+    "content-type",
+    "content-transfer-encoding",
+    "content-language",
+    "in-reply-to",
+    "references",
+    "thread-index",
+    "thread-topic",
+    "importance",
+    "priority",
+    "sensitivity",
+    "keywords",
+    "comments",
+    "organization",
 ];
 
 /// Splits raw RFC 5322 bytes into the header block (without its blank line), the body,
@@ -91,8 +106,9 @@ fn display(from: &str) -> String {
 }
 
 /// The released copy: From is `"<name> via <rcpt_domain>" <released_from>`, the original
-/// From becomes Reply-To (unless one exists) and Original-From, and an
-/// `X-ECONFRI-Released` field records the token. The body is unchanged.
+/// From becomes Reply-To (unless one exists) and `X-Original-From`, an
+/// `X-ECONFRI-Released` field records the token, and only [`KEEP`] fields are copied.
+/// The body is unchanged.
 pub fn rewrite(raw: &[u8], released_from: &str, rcpt_domain: &str, token: &str) -> Vec<u8> {
     let (block, body, eol) = split(raw);
     let all = fields(block);
@@ -113,14 +129,14 @@ pub fn rewrite(raw: &[u8], released_from: &str, rcpt_domain: &str, token: &str) 
         display(&original_from)
     ));
     if !original_from.is_empty() {
-        line(format!("Original-From: {original_from}"));
+        line(format!("X-Original-From: {original_from}"));
         if !has_reply_to {
             line(format!("Reply-To: {original_from}"));
         }
     }
     line(format!("X-ECONFRI-Released: token={token}; paid"));
     for f in all {
-        if DROP.contains(&name(f).as_str()) {
+        if !KEEP.contains(&name(f).as_str()) {
             continue;
         }
         out.extend_from_slice(f);
@@ -156,7 +172,7 @@ Body line 1\r\n\r\nBody line 3\r\n";
         let out = text(RAW);
         assert!(out.starts_with(
             "From: \"Alice Smith via example.org\" <released@example.org>\r\n\
-             Original-From: Alice Smith <alice@example.net>\r\n\
+             X-Original-From: Alice Smith <alice@example.net>\r\n\
              Reply-To: Alice Smith <alice@example.net>\r\n\
              X-ECONFRI-Released: token=t0k; paid\r\n"
         ));
@@ -165,13 +181,16 @@ Body line 1\r\n\r\nBody line 3\r\n";
             !out.contains("\tb=abc"),
             "folded continuation dropped with its field"
         );
-        assert!(out.contains("Received: by mx.example.net"));
+        assert!(
+            !out.contains("Received:"),
+            "trace fields can't be sent again"
+        );
         assert!(out.contains("Subject: Hello\r\nMessage-ID: <m1@example.net>\r\n"));
         assert!(out.ends_with("\r\n\r\nBody line 1\r\n\r\nBody line 3\r\n"));
         assert_eq!(
             out.matches("From:").count(),
             2,
-            "new From and Original-From only"
+            "new From and X-Original-From only"
         );
     }
 

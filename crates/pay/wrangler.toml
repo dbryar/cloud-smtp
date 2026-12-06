@@ -55,7 +55,8 @@ queue = "edge-mail-release"
 queue = "edge-mail-release"
 max_batch_size = 10
 max_batch_timeout = 2
-max_retries = 10
+max_retries = 20
+retry_delay = 60 # seconds: a send failure is usually not fixed by retrying at once
 
 # Re-sends released copies to each domain's verified destination (forward mode).
 [[send_email]]
