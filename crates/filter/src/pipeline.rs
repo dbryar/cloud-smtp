@@ -94,7 +94,7 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
     let raw = message.raw_bytes().await?;
     let shadow = domain.shadow();
 
-    let a = match analyse(env, &cfg, &dir, &from, &to, &raw, now).await {
+    let a = match analyse(env, &cfg, &dir, &from, &to, &raw, now, shadow).await {
         Ok(a) => a,
         Err(e) if shadow => {
             // Shadow mode must never lose mail: deliver unscored.
@@ -118,7 +118,7 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
     let summary = serde_json::to_value(&a)?;
     let outcome = if shadow {
         let mut headers = verdict_headers(&a);
-        headers.push(("X-Edge-Mail-Shadow", label(&a.verdict)));
+        headers.push(("X-Edge-Mail-Shadow", shadow_label(&a)));
         let done = deliver::deliver(message, env, &domain, &dir, &raw, &headers, &summary).await?;
         log(
             "shadow",
@@ -216,6 +216,7 @@ async fn act(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn analyse(
     env: &Env,
     cfg: &Config,
@@ -224,6 +225,7 @@ async fn analyse(
     to: &str,
     raw: &[u8],
     now: u64,
+    shadow: bool,
 ) -> Result<Analysis> {
     let parser = MessageParser::default();
     let parsed = if raw.len() <= MAX_BODY_PARSE {
@@ -305,7 +307,15 @@ async fn analyse(
         phishing: Vec::new(),
         score: None,
     };
-    if let Some(v) = verdict::early(dir.known, rate_limited, greylist) {
+    // In shadow mode nobody retries a defer, so a would-be defer is only noted (in the
+    // analysis and the shadow header) and the message is scored anyway; otherwise
+    // first contacts would never be scored in the shadow period (Round 6, R6-03).
+    let early = if shadow {
+        verdict::early(dir.known, false, None)
+    } else {
+        verdict::early(dir.known, rate_limited, greylist)
+    };
+    if let Some(v) = early {
         a.verdict = v;
         return Ok(a);
     }
@@ -508,6 +518,18 @@ fn name<T: Serialize>(x: &T) -> String {
 }
 
 /// A short, header-safe description of a verdict.
+/// The shadow header: the would-be verdict, plus any defer that enforce mode would have
+/// applied first.
+fn shadow_label(a: &Analysis) -> String {
+    let mut s = label(&a.verdict);
+    if a.rate_limited {
+        s.push_str("; would_defer=rate_limit");
+    } else if a.greylist == Some(Check::Defer) {
+        s.push_str("; would_defer=greylist");
+    }
+    s
+}
+
 fn label(v: &Verdict) -> String {
     match v {
         Verdict::Reject { why } => format!("reject; why={}", name(why)),

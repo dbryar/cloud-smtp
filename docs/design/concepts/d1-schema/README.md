@@ -39,3 +39,13 @@ There are two D1 databases. `REP_DB` ports the reputation tables from `legacy/go
 - ✅ Audit table for paid tokens: `payment_receipts`. Rebuilt in `rep/0002` keyed by settlement transaction (phase 5).
 - ⏸️ Phase 9 ([release-recovery](../release-recovery/README.md)): `rep/0003` creates `settlements` (a write-ahead journal: written before `/settle`, then `settled` or `failed`) and `release_items` (one row per message per settlement: `releasing`, `stalled`, `refund_pending`, `review`, `delivered`, `refunding`, `refunded`). Existing `payment_receipts` rows are copied into `settlements` as `settled`, and the table is dropped.
 - ✅ The trust scorer's allow/block override comes from `sender_lists` (DIR_DB), via `core::lists` (phase 3).
+
+## Round 6–7 resolutions
+
+From the Round 6 scenario validation (six perspectives, all concepts together; issue ids R6-nn in STATUS). **Built** = fixed in code in Round 7; the rest is design, built in the phase named.
+
+- **R6-01 (Critical).** `feedback_events` is pruned after 35 days by the weekly cron, in batches; complaint pairs move to `complaints(sender_address, recipient, created_at)` kept 1 year. Payment data moves to its own database, `PAY_DB` (receipts now, the phase 9 journal and release items later), so a full reputation database can never block money.
+- **R6-14.** `settlements`, `release_items` and refunds record `network`, `asset` and `pay_to`.
+- **R6-16.** Index for the complaint lookup (on the new table).
+- **R6-21.** `release_items` gets a partial index on open states and finished rows are archived.
+

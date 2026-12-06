@@ -1,6 +1,6 @@
 # cloud-smtp (Edge Mail gateway) — Design Status
 
-**Current Round**: Round 5 — release recovery integrated; back on the validation plan (proposal-validation), with release recovery as phase 9
+**Current Round**: Round 7 — Round 6 scenario validation (full, all concepts) resolved; back on the validation plan, release recovery as phase 9
 **Last Updated**: 2026-12-07
 **Source**: "Edge Mail: Rust-on-Workers Redesign of cloud-smtp", rev 37 (https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq), archived in [archive/](archive/edge-mail-design-doc-rev37.txt), with the owner's answers of 2026-12-04 applied on top.
 
@@ -17,18 +17,20 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | Concept | Phase | Level | Complexity | Round 1 | Status | Risk | Ready? | Notes |
 |---|---|---|---|---|---|---|---|---|
 | [repo-scaffold](concepts/repo-scaffold/README.md) | 0 | 🔧 Plumbing | 🟦 Simple | ✅ | 🟡 Stable | ✅ None | ✅ Built | Phase 0 done: tests, clippy, wasm32 and `wrangler deploy --dry-run` pass for filter and pay |
-| [worker-topology](concepts/worker-topology/README.md) | 0 | 🛣️ Highway | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | Bindings validated by dry run; real resource IDs in phase 1 |
-| [d1-schema](concepts/d1-schema/README.md) | 0 | 🔧 Plumbing | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | `migrations/rep`, `migrations/dir`; `payment_receipts` audit table added |
+| [worker-topology](concepts/worker-topology/README.md) | 0 | 🛣️ Highway | 🟨 Moderate | ✅ | 🟠 Evolving | 🟢 Low | ✅ Built | Bindings validated by dry run; real resource IDs in phase 1 |
+| [d1-schema](concepts/d1-schema/README.md) | 0 | 🔧 Plumbing | 🟨 Moderate | ✅ | 🟠 Evolving | 🟢 Low | ✅ Built | `migrations/rep`, `migrations/dir`; `payment_receipts` audit table added |
 | [challenge-flow](concepts/challenge-flow/README.md) | 3–5 | 🛣️ Highway | 🟥 Critical | ✅ | 🟠 Evolving | 🟠 Uncertain | 🟡 Filter side built | **Option C only**: no payment emails (option D reply removed); 402 only for SPF-authenticated senders; same-domain pay link. [Abuse analysis](concepts/challenge-flow/abuse.md); scale spike open |
 | [delivery](concepts/delivery/README.md) | 1–3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟠 Uncertain | ⏸️ | **Per domain**; API → storage Worker is the end state, forward → legacy server only for migration |
-| [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | Lookups, greylist, rate limits, Spamhaus (cached), trust + phishing + rules, verdict, delivery, feedback consumer, shadow mode per domain |
-| [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | One trust score drives the gate; complaints capped at 25 and counted once per recipient. Reputation, identity (PSL), trust, rules (`header_contains` evaluated), phishing, `gate::decide` |
+| [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟢 Low | ✅ Built | Lookups, greylist, rate limits, Spamhaus (cached), trust + phishing + rules, verdict, delivery, feedback consumer, shadow mode per domain |
+| [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟢 Low | ✅ Built | One trust score drives the gate; complaints capped at 25 and counted once per recipient. Reputation, identity (PSL), trust, rules (`header_contains` evaluated), phishing, `gate::decide` |
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
 | [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks, then phase 9 (release recovery, tests R1–R6). H4, H6, H7 passed; H3 1 of 5; H5 testnet done; H1/H2 shadow period on nexustech until 2026-12-20 |
-| [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟡 Medium | ✅ Built | x402 v2 on Base Sepolia via x402.org; Token DO; release by send_email. H4 passed (released 5.5 s after payment). Failed releases: see release-recovery |
+| [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ✅ Built | x402 v2 on Base Sepolia via x402.org; Token DO; release by send_email. H4 passed (released 5.5 s after payment). Failed releases: see release-recovery |
 | [release-recovery](concepts/release-recovery/README.md) | 9 | 🔧 Plumbing | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ Design only | New in Round 5. Every paid message ends delivered or refunded to the payer, never both: settlement journal and on-chain reconciler, DLQ, a refund window (72 h) with risk-evaluated limits, deterministic refund nonces. Conflicts C1–C6 resolved this round. Gates production mainnet use |
 
 Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 🔴 Exploring · ⚠️ Conflicting.
+
+**Scenario Validation gate**: run @ Round 6 (all six perspectives, all concepts, draft and whitepaper): 1 Critical, 17 High, 8 Medium, 2 Low after merging 58 raw findings (the working analysis is kept outside the repo; the issues are summarised under Recent Decisions and in each concept). All resolved in design in Round 7; four built defects fixed in code. Must re-run once concepts are Stable again, before any is marked Converged.
 
 **Implementation readiness**: phases 0–5 are built and validated in part (see proposal-validation). Remaining order: H1/H2 shadow period → H8, H9; H3 providers; H5 mainnet payment → phase 8 (draft) → **phase 9 release recovery** (design only; must be 🟢 Converged before it's built).
 
@@ -79,6 +81,38 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. ~~Which domains go first in shadow mode?~~ nexustech.com.au (2026-12-06).
 
 ## Recent Decisions
+- 2026-12-07 (Round 7): **Round 6 findings resolved.**
+  - **Fixed in code** (deployed):
+    - **R6-02:** a resend no longer deletes a paid held copy; release needs a marker to treat a missing copy as done. This lost one paid message in H6, so H6 is corrected and needs a re-run.
+    - **R6-03:** shadow mode scores first contacts and only notes the would-be greylist; H1 data from before the fix is flagged.
+    - **R6-04:** a payment releases exactly the set quoted at `/begin`.
+    - **R6-05:** the chain is checked before telling a payer nothing was charged.
+  - **Owner decisions:**
+    - Payment covers a **quoted set**, listed in the 402, payable whole or in part (replacing the running total).
+    - Payment is **reputation-neutral** but attributable, and an unpaid expiry gives a small penalty.
+    - **Direct payment stays** for the pilots, with mitigations: the only genuine request named, the payee published in DNS, a per-domain switch, and signature capture as a tripwire.
+  - **Design resolutions** are written into each concept's "Round 6–7 resolutions" section:
+    - **R6-01, Critical:** feedback retention, a complaints table, and payment data in its own `PAY_DB`.
+    - **R6-07 to R6-26:** fail-closed `_econfri`, release laundering, complaint rate, network on settlements, re-resolving the destination at release, consumer throughput, expiry by DO alarm, the throw→421 canary, all DKIM clauses, custom-domain delegation, release-recovery internals, a private pay link, last-good config, a direct-payment switch, facilitator capability, and the API-mode release.
+  - **Churn:** medium (five concepts back to Evolving), as expected after a full scenario run; no conflict reopened.
+  - **Whitepaper updated to the resolved design:** the 3.2 flow is now hold and release after DATA; SPF-only senders are refused, not charged; payment is neutral and unpaid expiry costs a little; 6.1 drops the removed option D; new 6.2 validation results; direct-payment narrowing and `_econfri` records in section 7; new objection on refunds. The Internet-Draft's matching changes (R6-13: Email Routing profile, hold and release, per-tuple tokens, 72 h, 7.3/7.4 fields, expiry in the 402) remain phase 8.
+- 2026-12-07 (Round 6): **Scenario Validation gate, full rigour.** Six agents (happy path, adversarial, failure, scale, integration, evolution), 48 scenarios against all 11 concepts, the draft, the whitepaper and the built code. 58 raw findings merged into 26 issues.
+  - **Critical:** D1's 10 GB cap reached in about four weeks at 1M messages a day.
+  - **High in built code:**
+    - a resend deletes the paid copy;
+    - shadow mode never scores first contacts;
+    - a payment releases messages held after the quote;
+    - failover can hide a payment that went through;
+    - `_econfri` fails open;
+    - the release rewrite launders mail;
+    - and more.
+  - **High in design and docs:**
+    - signature phishing on direct payment;
+    - complaint poisoning;
+    - payment's reputation effect;
+    - the running total;
+    - draft and whitepaper drift;
+    - the rail cutover.
 - 2026-12-07 (Round 5): **Release recovery made a concept and integrated** ([release-recovery](concepts/release-recovery/README.md), phase 9, last in the plan by owner decision). Conflicts found and resolved:
   - **C1 (High):** paid copies would be deleted by the unpaid-mail expiry (72 h) and the 7-day R2 cap. They now move to `paid/`, with a 14-day backstop.
   - **C2 (High):** the built 120 s settling timeout could reopen a token while money might have moved. A journaled settlement's lock is now released only by `/end` from the pay flow or the reconciler.

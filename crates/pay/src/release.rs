@@ -19,13 +19,26 @@ pub fn held_key(token: &str, id: &str) -> String {
     format!("held/{token}/{id}.eml")
 }
 
-/// Delivers one held copy and deletes it. A copy that's already gone (released by an
-/// earlier attempt, or expired) is not an error.
+/// Marks a message as sent, so a repeated job knows the missing copy was released, not
+/// lost. R2 lifecycle removes markers under `released/` after 30 days.
+pub fn released_key(token: &str, id: &str) -> String {
+    format!("released/{token}/{id}")
+}
+
+/// Delivers one held copy, marks it released, then deletes it. A missing copy is only
+/// fine when the marker says an earlier attempt sent it; otherwise it's an error, so the
+/// job is retried rather than a paid message silently dropped (Round 6, R6-02).
 pub async fn run(env: &Env, job: &Job) -> Result<String> {
     let bucket = env.bucket("MESSAGES")?;
     let key = held_key(&job.token, &job.id);
+    let marker = released_key(&job.token, &job.id);
     let Some(obj) = bucket.get(&key).execute().await? else {
-        return Ok(format!("{key} already gone"));
+        if bucket.head(&marker).await?.is_some() {
+            return Ok(format!("{key} already released"));
+        }
+        return Err(worker::Error::RustError(format!(
+            "{key} missing and not released: retrying"
+        )));
     };
     let meta = obj.custom_metadata()?;
     let field = |k: &str| meta.get(k).cloned().unwrap_or_default();
@@ -64,6 +77,7 @@ pub async fn run(env: &Env, job: &Job) -> Result<String> {
             )));
         }
     };
+    bucket.put(&marker, Vec::<u8>::new()).execute().await?;
     bucket.delete(&key).await?;
     Ok(done)
 }

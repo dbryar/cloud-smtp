@@ -1,3 +1,5 @@
+# Template for crates/filter/wrangler.toml (gitignored). Rendered by `bun scripts/render-wrangler.ts`,
+# which fills each ${...} placeholder from the environment (GitHub secrets in CI, .env locally). See DEPLOY.md.
 # Email Worker. Email Routing sends each zone's catch-all rule here (configured per zone,
 # not in this file). Binding design: docs/design/concepts/worker-topology/README.md.
 name = "edge-mail-filter"
@@ -16,13 +18,13 @@ PAY_LINK_TEMPLATE = "https://pay.{domain}"
 [[d1_databases]]
 binding = "REP_DB"
 database_name = "edge-mail-rep"
-database_id = "3dde6802-5637-48c0-9c93-9b048e71f4e6"
+database_id = "${REP_DB_ID}"
 migrations_dir = "../../migrations/rep"
 
 [[d1_databases]]
 binding = "DIR_DB"
 database_name = "edge-mail-dir"
-database_id = "7e7d2837-0841-4cf7-a963-1db7b1bfe773"
+database_id = "${DIR_DB_ID}"
 migrations_dir = "../../migrations/dir"
 
 [[r2_buckets]]
@@ -31,11 +33,11 @@ bucket_name = "edge-mail-messages"
 
 [[kv_namespaces]]
 binding = "CONFIG"
-id = "55928d46282f40e78ea5618e002d4784"
+id = "${CONFIG_KV_ID}"
 
 [[kv_namespaces]]
 binding = "CACHE"
-id = "c9228a75ca994693a42e884e37a2b9a1"
+id = "${CACHE_KV_ID}"
 
 [[queues.producers]]
 binding = "DELIVER_QUEUE"

@@ -5,7 +5,8 @@
 //! - `POST /hold` [`HoldRequest`] → [`HoldResult`]
 //! - `GET /state` → [`State`]
 //! - `POST /begin` `{amount}` → `{}`, or 409 with a [`SettleError`]
-//! - `POST /end` `{payment}` → the released [`Held`] messages
+//! - `POST /end` `{payment}` → the released [`Held`] messages (exactly the set quoted at `/begin`)
+//! - `POST /unhold` `{id}` → withdraws a hold whose copy couldn't be stored
 
 use edge_mail_core::token::{HoldRequest, Payment, State};
 use serde::Deserialize;
@@ -25,6 +26,11 @@ pub struct Token {
 #[derive(Deserialize)]
 struct Begin {
     amount: u64,
+}
+
+#[derive(Deserialize)]
+struct Unhold {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +82,13 @@ impl DurableObject for Token {
                     }
                     Err(e) => Ok(Response::from_json(&e)?.with_status(409)),
                 }
+            }
+            (Method::Post, "/unhold") => {
+                let u: Unhold = req.json().await?;
+                let mut s = self.load().await?;
+                s.unhold(&u.id);
+                self.save(&s).await?;
+                Response::from_json(&serde_json::json!({}))
             }
             (Method::Post, "/end") => {
                 let e: End = req.json().await?;

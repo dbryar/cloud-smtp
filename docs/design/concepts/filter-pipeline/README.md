@@ -67,5 +67,18 @@ flowchart TD
 - CPU limit on large bodies: parse headers in the handler, and stream the body only when rules need it.
 - `smtp.remote-ip` absent → IP weight 0, rate-limit on sender only (spike in phase 1).
 
+## Round 6–7 resolutions
+
+From the Round 6 scenario validation (six perspectives, all concepts together; issue ids R6-nn in STATUS). **Built** = fixed in code in Round 7; the rest is design, built in the phase named.
+
+- **R6-03, built.** In shadow mode a would-be greylist or rate-limit defer no longer stops the analysis: it's noted (`X-Edge-Mail-Shadow: <verdict>; would_defer=greylist`) and the message is scored, so first contacts are measured in the shadow period. H1 data from before 2026-12-07 has unscored first contacts.
+- **R6-08.** Decide order: a message with phishing findings, or a quarantine or block rule, is rejected or quarantined, never challenged, because payment must not launder it. The verdict, score and rule are stored with a held copy so release can carry them.
+- **R6-11.** A challenge records a `challenged` event (no score change). An unpaid hold that expires gives a small penalty, once per token (sent by the pay Worker's expiry). A paid release records a neutral `delivered_paid` event carrying the sender's identity keys, so complaints about released copies count against the real sender. Payment never buys reputation (owner, 2026-12-07).
+- **R6-16.** The complaint lookup runs only for complaints, on a `complaints` table; the consumer aggregates events per identity in a batch and upserts once, so its concurrency can be raised; it gets a dead-letter queue.
+- **R6-18.** A daily external canary sends a greylisted probe and alerts if it isn't retried (Cloudflare's undocumented throw→421 changed). Config `on_internal_error: throw | deliver`. The directory lookup moves inside the shadow-safe path.
+- **R6-19.** All `dkim=` clauses are parsed; the MTA domain is the organizational domain of the passing signature aligned with the MAIL FROM organization.
+- **R6-23.** A config that fails to parse keeps the last valid config, not the defaults; unknown fields are ignored with a warning; a TTL change applies to new holds only.
+- **R6-01.** A retention job prunes `feedback_events` (see d1-schema).
+
 ## Relationships
 - Depends on: [scoring-core](../scoring-core/README.md), [gate-economics](../gate-economics/README.md), [challenge-flow](../challenge-flow/README.md), [delivery](../delivery/README.md)

@@ -43,7 +43,7 @@ The source doc named both a D1 database and an R2 bucket `MAIL` inside the same 
 
 There is one canonical host, `payments.nexustech.com.au`, a Workers Custom Domain on `pay`. Every mail domain on Cloudflare also gets a `pay.<domain>` alias:
 - a **proxied CNAME** `pay.<domain>` → `payments.nexustech.com.au`, and
-- a **zone route** `pay.<domain>/*` → `edge-mail-pay` in `crates/pay/wrangler.toml`.
+- a **zone route** `pay.<domain>/*` → `edge-mail-pay`, generated from `PAY_ALIAS_DOMAINS` into the pay Worker's config (see [DEPLOY.md](../../../../DEPLOY.md)).
 
 The route runs the Worker before any origin, so the CNAME target only needs to exist for DNS. The filter builds each 402 link from `PAY_LINK_TEMPLATE = "https://pay.{domain}"`, using the recipient's domain, so a sender sees a link on the domain they wrote to. workers.dev is off for `pay`.
 
@@ -57,6 +57,14 @@ The `FEEDBACK_QUEUE` consumer is open. It could be in filter (one Worker consume
 - ✅ Binding names are unique per Worker and say their type or purpose (owner: "use the Cloudflare design")
 - ✅ `Token` DO class lives in pay; filter references it with `script_name` (owner OK)
 - ⏸️ `DELIVER_QUEUE` and `MESSAGES/stage/` exist only if delivery uses the API mode. Phase 0 declares them anyway, because removing them later is cheap.
+
+## Round 6–7 resolutions
+
+From the Round 6 scenario validation (six perspectives, all concepts together; issue ids R6-nn in STATUS). **Built** = fixed in code in Round 7; the rest is design, built in the phase named.
+
+- New bindings (planned): `PAY_DB` (D1, pay) for payment data (R6-01); `DIR_DB` bound to pay so release re-resolves the destination (R6-15); a rate limiter on pay and a Host check against the recipient domain (R6-22); an external canary for throw→421 (R6-18).
+- Built in Round 7: var `CHAIN_RPC_URL` on pay (R6-05); R2 lifecycle `released-30d` for release markers (R6-02).
+- **Onboarding (EVO-10).** A domain's `pay.<domain>` route needs a deploy today, against "per-domain config only as rows". Planned: one route per zone added by API at onboarding, and a drain step (held and paid mail) before offboarding.
 
 ## Relationships
 - Depends on: [challenge-flow](../challenge-flow/README.md), [delivery](../delivery/README.md)

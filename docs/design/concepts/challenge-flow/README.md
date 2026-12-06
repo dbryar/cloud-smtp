@@ -72,6 +72,17 @@ An ECONFRI-aware MTA can parse it, pay and retry automatically. A human reads th
 - An unknown recipient gets the same text as an under-5 sender (no mailbox oracle). Open: under option A/C, does an unknown recipient get a *fake* 402, to keep the two indistinguishable?
 - Expiry: held mail and unpaid tokens last 7 days.
 
+## Round 6–7 resolutions
+
+From the Round 6 scenario validation (six perspectives, all concepts together; issue ids R6-nn in STATUS). **Built** = fixed in code in Round 7; the rest is design, built in the phase named.
+
+- **R6-02, built.** The filter asks the Token DO before writing the held copy, so a resend of a paid message never deletes or overwrites the copy the release job needs (this lost one paid message in H6). If the copy can't be written, the hold is withdrawn (`/unhold`).
+- **R6-09, owner decision (2026-12-07): keep direct payment in the pilots, with mitigations.** The page and the draft name the only genuine request (an EIP-3009 `TransferWithAuthorization` up to the cap, never a `Permit` or approval); the payee address is published in DNS under the recipient domain (`_econfri-pay.<domain>` TXT) so wallets and services can check it; an operator switch per domain; signature capture is added to the abuse model as a scenario and its reports are a tripwire for retiring direct payment.
+- **R6-12, owner decision (2026-12-07): quoted set.** The 402's price is the total of the messages it quotes; the JSON lists them. A hold that would take its own quote over the direct cap is rejected generically.
+- **R6-17.** Expired held copies are deleted by each token's DO alarm, not by listing all of `held/`; the cron becomes a backstop over a time-bucketed index.
+- **R6-22.** Every non-payable state gives the same 404; the pay link carries a per-challenge secret that appears only in the SMTP reply, so a token derived from a guessed sender and recipient reveals nothing.
+- **R6-24.** A per-domain `direct_payment` switch; the filter checks `_econfri` (cached) and gives the generic reject when nobody could pay (stage 3, or a policy with no key), instead of a 402 that can't be paid.
+
 ## Relationships
 - Depends on: [gate-economics](../gate-economics/README.md) (price, token), [pay-worker](../pay-worker/README.md)
 - Drives: [worker-topology](../worker-topology/README.md) (`MESSAGES/held/`, `CHALLENGE_MAIL`), [filter-pipeline](../filter-pipeline/README.md)

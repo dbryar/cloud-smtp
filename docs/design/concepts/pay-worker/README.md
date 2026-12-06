@@ -83,5 +83,20 @@ sequenceDiagram
 - **Receipts:** `payment_receipts`, one row per settlement transaction (`migrations/rep/0002_payment_receipts.sql`).
 - **Facilitator failures:** the token reopens; an unknown settle outcome is safe to retry because the EIP-3009 nonce can only be spent once. *Current behaviour; superseded by [release-recovery](../release-recovery/README.md) (phase 9): an unknown outcome keeps the token locked until the reconciler checks the chain, because the payment may have gone through.*
 
+## Round 6–7 resolutions
+
+From the Round 6 scenario validation (six perspectives, all concepts together; issue ids R6-nn in STATUS). **Built** = fixed in code in Round 7; the rest is design, built in the phase named.
+
+- **R6-02, built.** The release job writes a `released/<token>/<id>` marker before deleting the copy; a missing copy without a marker is an error and is retried, never acknowledged as done.
+- **R6-04, built.** `/begin` fixes the quoted set (`Settling{since, ids}`); `/end` releases exactly that set, even if a message neared expiry meanwhile; messages held during settlement wait for the next quote. Stored state has field defaults, so older state still loads (EVO-6).
+- **R6-05, built.** When no facilitator confirms a settlement, the Worker asks the USDC contract (`authorizationState`) before saying nothing was charged. Spent: treated as paid and released. Unspent: reopened. Can't tell: "don't pay again", and the token stays locked until its settlement timeout (phase 9's reconciler replaces the timeout).
+- **R6-07.** Any `v=ECONFRI*` policy means the service pays; a positive policy is cached in KV for 30 days, and a DoH failure with a cached positive fails closed. Draft 6.2.1 adds version, revocation and testing-flag rules.
+- **R6-08.** Released copies carry the hold-time `X-Edge-Mail-*` verdict headers and `X-ECONFRI-Paid`; the display name drops `<`, `>` and `@`.
+- **R6-12, owner decision: quoted set.** The 402 JSON lists each message in the quote (key, received, price, expiry) and the expiry; payment covers exactly that list; a payer may pay all or a subset; the direct page pays the listed set up to the cap. The reference agent confirms the set, matching every message, not one bounce's price.
+- **R6-15.** Release re-resolves the destination from `DIR_DB`.
+- **R6-20.** `_econfri.<customer>` may be a CNAME to the provider's policy, and the key id may then sit under the provider's domain.
+- **R6-25.** Per-facilitator `/supported`, auth secret and fee field; failover continues past a capability error.
+- **R6-26.** API-mode release uses the filter's `stage` message shape with the resolved recipient and no rewrite.
+
 ## Relationships
 - Depends on: [gate-economics](../gate-economics/README.md), [challenge-flow](../challenge-flow/README.md)

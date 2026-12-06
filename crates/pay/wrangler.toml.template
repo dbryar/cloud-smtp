@@ -1,3 +1,5 @@
+# Template for crates/pay/wrangler.toml (gitignored). Rendered by `bun scripts/render-wrangler.ts`,
+# which fills each ${...} placeholder from the environment (GitHub secrets in CI, .env locally). See DEPLOY.md.
 # 402 payment Worker; owns the Token Durable Object that filter also binds.
 # Binding design: docs/design/concepts/worker-topology/README.md.
 name = "edge-mail-pay"
@@ -7,12 +9,11 @@ workers_dev = false
 preview_urls = false
 
 # One canonical payment host, plus a pay.<domain> alias in every mail domain. Each alias is a
-# proxied CNAME to payments.nexustech.com.au; the zone route below runs this Worker for it.
+# proxied CNAME to ${PAY_CUSTOM_DOMAIN}; the zone routes below run this Worker for it.
 # Onboarding a mail domain = add its CNAME and a route here.
 routes = [
-  { pattern = "payments.nexustech.com.au", custom_domain = true },
-  { pattern = "pay.nexustech.com.au/*", zone_name = "nexustech.com.au" },
-  { pattern = "pay.opencall-api.com/*", zone_name = "opencall-api.com" },
+  { pattern = "${PAY_CUSTOM_DOMAIN}", custom_domain = true },
+${PAY_ALIAS_ROUTES}
 ]
 
 [build]
@@ -25,14 +26,16 @@ X402_NETWORK = "eip155:84532"
 X402_ASSET = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
 X402_ASSET_NAME = "USDC"
 X402_ASSET_VERSION = "2"
-WALLET_ADDR = "0x4Ee77A303Cc9cd06b5193065bd0D15D66c360297"
+WALLET_ADDR = "${PAY_WALLET_ADDR}"
 # Tried in order; settlement fails over to the next (H5: a public facilitator ran out of gas).
 FACILITATOR_URL = "https://x402.org/facilitator,https://facilitator.payai.network"
+# Read-only chain access, to check whether an authorization was spent (Round 6, R6-05).
+CHAIN_RPC_URL = "https://sepolia.base.org"
 
 [[d1_databases]]
 binding = "REP_DB"
 database_name = "edge-mail-rep"
-database_id = "3dde6802-5637-48c0-9c93-9b048e71f4e6"
+database_id = "${REP_DB_ID}"
 migrations_dir = "../../migrations/rep"
 
 [[r2_buckets]]
@@ -41,7 +44,7 @@ bucket_name = "edge-mail-messages"
 
 [[kv_namespaces]]
 binding = "CONFIG"
-id = "55928d46282f40e78ea5618e002d4784"
+id = "${CONFIG_KV_ID}"
 
 [[queues.producers]]
 binding = "DELIVER_QUEUE"

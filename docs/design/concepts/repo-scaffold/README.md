@@ -19,8 +19,8 @@ cloud-smtp/
   rust-toolchain.toml        stable + wasm32-unknown-unknown
   crates/
     core/                    pure Rust, no Workers deps: reputation, trust, rules, phish, gate cost/token
-    filter/                  Email Worker  (cdylib) + wrangler.toml
-    pay/                     fetch Worker  (cdylib) + wrangler.toml, owns TOKEN Durable Object
+    filter/                  Email Worker  (cdylib) + wrangler.toml.template
+    pay/                     fetch Worker  (cdylib) + wrangler.toml.template, owns TOKEN Durable Object
   migrations/
     rep/0001_init.sql        D1 REP
     dir/0001_init.sql        D1 DIR
@@ -48,6 +48,8 @@ No Go job. Cloudflare credentials are not needed for a dry run.
 - ✅ `legacy/go/` deleted (owner, 2026-12-06). It's in git history; the last commit with it is `52a8260`
 - ✅ Only gateway crates in this repo (owner, 2026-12-04)
 - ✅ Wrangler config as `wrangler.toml`. workers-rs templates use toml, and Cloudflare now recommends `wrangler.jsonc` for new JS projects. Either works for a dry run.
+
+**Config (2026-12-07, owner):** each Worker commits `wrangler.toml.template` with `${KEY}` placeholders. `scripts/render-wrangler.ts` writes the gitignored `wrangler.toml` from the environment (GitHub secrets in CI, `.env` locally), so account IDs, payment domains and the receiving address stay out of the repo. See [DEPLOY.md](../../../../DEPLOY.md).
 
 ## Relationships
 - Depends on: [worker-topology](../worker-topology/README.md) (crate and Worker list), [d1-schema](../d1-schema/README.md)

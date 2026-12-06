@@ -57,3 +57,11 @@ Forward everything to the current server whatever the verdict, adding headers th
 - ✅ Downstream is chosen per domain (Round 2).
 - ⏸️ How do we verify forward destinations at scale? Verification is per address, so a catch-all on a sub-domain or separate domain may be needed. Spike.
 - ⏸️ Does the forward path keep DKIM valid? Cloudflare adds ARC; the downstream must trust it.
+
+## Round 6–7 resolutions
+
+From the Round 6 scenario validation (six perspectives, all concepts together; issue ids R6-nn in STATUS). **Built** = fixed in code in Round 7; the rest is design, built in the phase named.
+
+- **R6-15.** A held or paid message is released to the destination resolved at release time, not the one stored at hold time; a domain's delivery change or offboarding drains held and paid mail first.
+- **R6-26.** An API-mode release is staged like any accepted message (resolved recipient, the filter's message shape), with no From rewrite.
+

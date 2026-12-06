@@ -61,7 +61,19 @@ pub enum HoldResult {
     Held { total_musd: MicroUsd, count: usize },
 }
 
+/// A settlement in progress: when it started and exactly which messages it pays for.
+/// The set is fixed when the payer is quoted, so a message held during settlement waits
+/// for the next quote, and a paid message is released even if it nears expiry meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settling {
+    pub since: u64,
+    pub ids: Vec<String>,
+}
+
+/// Stored by the `Token` Durable Object. Every field has a default, so state written by
+/// an older version still loads after a field is added.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct State {
     pub mta_domain: String,
     pub mail_from: String,
@@ -70,7 +82,7 @@ pub struct State {
     pub released: Vec<String>,
     pub payments: Vec<Payment>,
     /// Set while a payment is being settled, so a second payment can't start.
-    pub settling_since: Option<u64>,
+    pub settling: Option<Settling>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,8 +135,21 @@ impl State {
     }
 
     fn settling(&self, now: u64) -> bool {
-        self.settling_since
-            .is_some_and(|t| now < t + SETTLE_TIMEOUT_SECS)
+        self.settling
+            .as_ref()
+            .is_some_and(|s| now < s.since + SETTLE_TIMEOUT_SECS)
+    }
+
+    /// Withdraws a hold whose copy couldn't be stored. A message in a settlement in
+    /// progress stays (its payer was quoted for it).
+    pub fn unhold(&mut self, id: &str) {
+        let quoted = self
+            .settling
+            .as_ref()
+            .is_some_and(|s| s.ids.iter().any(|i| i == id));
+        if !quoted {
+            self.held.retain(|h| h.id != id);
+        }
     }
 
     /// Starts a settlement for `amount`, which must equal the current total.
@@ -139,21 +164,23 @@ impl State {
         if amount != total {
             return Err(SettleError::AmountChanged { total_musd: total });
         }
-        self.settling_since = Some(now);
+        self.settling = Some(Settling {
+            since: now,
+            ids: self.payable(now).map(|h| h.id.clone()).collect(),
+        });
         Ok(())
     }
 
-    /// Ends a settlement. On success the payable messages are moved to `released` and
-    /// returned, for the caller to deliver; on failure the token reopens.
-    pub fn end_settle(&mut self, paid: Option<Payment>, now: u64) -> Vec<Held> {
-        self.settling_since = None;
+    /// Ends a settlement. On success exactly the messages quoted at `begin_settle` are
+    /// moved to `released` and returned, for the caller to deliver; on failure the token
+    /// reopens.
+    pub fn end_settle(&mut self, paid: Option<Payment>, _now: u64) -> Vec<Held> {
+        let quoted = self.settling.take().map(|s| s.ids).unwrap_or_default();
         let Some(mut payment) = paid else {
             return Vec::new();
         };
-        let (go, stay): (Vec<Held>, Vec<Held>) = self
-            .held
-            .drain(..)
-            .partition(|h| h.expires_at > now + EXPIRY_MARGIN_SECS);
+        let (go, stay): (Vec<Held>, Vec<Held>) =
+            self.held.drain(..).partition(|h| quoted.contains(&h.id));
         self.held = stay;
         payment.released = go.iter().map(|h| h.id.clone()).collect();
         self.released.extend(payment.released.iter().cloned());
@@ -300,6 +327,58 @@ mod tests {
         assert!(s.end_settle(None, NOW).is_empty());
         assert_eq!(s.held.len(), 1);
         assert_eq!(s.begin_settle(250, NOW), Ok(()));
+    }
+
+    #[test]
+    fn only_the_quoted_set_is_released() {
+        let mut s = State::default();
+        s.hold(req("m1", 250), NOW);
+        s.begin_settle(250, NOW).unwrap();
+        // Held while the payment settles: not paid for, so it waits for the next quote.
+        assert_eq!(
+            s.hold(req("m2", 300), NOW + 1),
+            HoldResult::Held {
+                total_musd: 550,
+                count: 2
+            }
+        );
+        let go = s.end_settle(Some(payment()), NOW + 2);
+        assert_eq!(
+            go.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+            vec!["m1"]
+        );
+        assert_eq!(s.total(NOW + 2), 300);
+    }
+
+    #[test]
+    fn a_quoted_message_is_released_even_if_it_nears_expiry() {
+        let mut s = State::default();
+        let mut r = req("m1", 250);
+        r.held.expires_at = NOW + EXPIRY_MARGIN_SECS + 60;
+        s.hold(r, NOW);
+        s.begin_settle(250, NOW).unwrap();
+        let go = s.end_settle(Some(payment()), NOW + 120);
+        assert_eq!(go.len(), 1);
+    }
+
+    #[test]
+    fn unhold_keeps_a_quoted_message() {
+        let mut s = State::default();
+        s.hold(req("m1", 250), NOW);
+        s.hold(req("m2", 250), NOW);
+        s.unhold("m2");
+        assert_eq!(s.held.len(), 1);
+        s.begin_settle(250, NOW).unwrap();
+        s.unhold("m1");
+        assert_eq!(s.held.len(), 1, "quoted for an ongoing payment");
+    }
+
+    #[test]
+    fn old_state_without_new_fields_loads() {
+        let old = r#"{"mta_domain":"x","mail_from":"a","rcpt_to":"b","held":[],"released":["m1"],"payments":[],"settling_since":null}"#;
+        let s: State = serde_json::from_str(old).unwrap();
+        assert_eq!(s.released, vec!["m1"]);
+        assert!(s.settling.is_none());
     }
 
     #[test]

@@ -28,3 +28,6 @@ crates/*/build/
 
 # JS dependencies
 node_modules/
+
+# Wrangler configs hold account resource ids, routes and addresses; templates are committed
+crates/*/wrangler.toml
