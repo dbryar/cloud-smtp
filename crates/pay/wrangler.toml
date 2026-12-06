@@ -28,6 +28,8 @@ X402_ASSET_VERSION = "2"
 WALLET_ADDR = "0x4Ee77A303Cc9cd06b5193065bd0D15D66c360297"
 # Tried in order; settlement fails over to the next (H5: a public facilitator ran out of gas).
 FACILITATOR_URL = "https://x402.org/facilitator,https://facilitator.payai.network"
+# Read-only chain access, to check whether an authorization was spent (Round 6, R6-05).
+CHAIN_RPC_URL = "https://sepolia.base.org"
 
 [[d1_databases]]
 binding = "REP_DB"

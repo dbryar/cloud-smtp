@@ -302,6 +302,16 @@ Phase 9, after phase 8 in the [validation plan](../proposal-validation/README.md
 6. Status on the pay page and in the JSON; alerts.
 7. Tests: unit tests for classification, the nonce derivation, the state transitions and the risk decision (core); live tests on testnet for an unverified destination (permanent → refund), a forced transient failure past a short test deadline, a delivery that succeeds inside the refund window (the refund is cancelled), a tripped breaker, and a killed Worker mid-settlement (the reconciler finishes it).
 
+## Round 6–7 resolutions
+
+From the Round 6 scenario validation (six perspectives, all concepts together; issue ids R6-nn in STATUS). **Built** = fixed in code in Round 7; the rest is design, built in the phase named.
+
+- **R6-01.** The journal and release items live in `PAY_DB`, not REP_DB.
+- **R6-04 / R6-05 (built in Round 7)** cover part of C2: the quoted set and the on-chain check before reporting failure. The reconciler still replaces the settlement timeout.
+- **R6-06.** `/end` is idempotent per settlement nonce; a `finishing` journal state lasts until the jobs are queued (with `sendBatch`, after `release_items` are written), and the reconciler sweeps it.
+- **R6-14.** Every settlement, item and refund records `network`, `asset`, `pay_to`; refund wallet, facilitators and chain reader are keyed by network; a rail cutover drains or coexists, never cross-refunds.
+- **R6-21.** Past the review cap, pay without breaker or velocity checks (float ≥ amount only); enter `refunding` only after a facilitator health check and an on-chain float read; consumers claim rows with a lease (`sending`), and `delivered` wins from any state but `refunding`; the classification table schedules refunds (`refund_pending`), it doesn't refund at once; operator actions run through an Access-protected admin route; the pay flow moves copies to `paid/` before `/end` returns; the DO's cleanup waits for open items and the pay page falls back to `release_items`; a second alert channel beside `send_email`; concentration limits keyed by the policy domain when a service pays, and the breaker scoped by destination and error class; `rep/0003` gets a migrate-then-deploy order and a path for legacy jobs.
+
 ## Relationships
 - Part of: [pay-worker](../pay-worker/README.md) (runs in the pay Worker, uses the `Token` DO)
 - Depends on: [d1-schema](../d1-schema/README.md) (`settlements`, `release_items`), [worker-topology](../worker-topology/README.md) (DLQ, cron, secrets, `ALERT_MAIL`), [delivery](../delivery/README.md) (the release paths it retries)

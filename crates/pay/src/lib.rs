@@ -369,9 +369,28 @@ async fn settle(
     let mut verified_payer = None;
     let mut settled = None;
     let mut failures = Vec::new();
+    let mut settle_tried = false;
+    let authorization = &payload.payload["authorization"];
+    let auth_from = authorization["from"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let auth_nonce = authorization["nonce"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     for base in &bases {
         match facilitator::<x402::VerifyResponse>(base, "verify", &body).await {
             Ok(v) if v.is_valid => verified_payer = v.payer,
+            Ok(v) if settle_tried => {
+                // After an earlier settle attempt, "invalid" may just mean the nonce was
+                // spent by that attempt: stop here and let the chain decide below.
+                failures.push(format!(
+                    "{base} verify: {}",
+                    v.invalid_reason.unwrap_or_else(|| "invalid".into())
+                ));
+                break;
+            }
             Ok(v) => {
                 // The payment itself is wrong; another facilitator would say the same.
                 end(None).await?;
@@ -387,6 +406,7 @@ async fn settle(
                 continue;
             }
         }
+        settle_tried = true;
         match facilitator::<x402::SettleResponse>(base, "settle", &body).await {
             Ok(s) if s.success => {
                 settled = Some(s);
@@ -399,14 +419,54 @@ async fn settle(
             Err(e) => failures.push(format!("{base} settle: {e}")),
         }
     }
-    let Some(settled) = settled else {
-        end(None).await?;
-        worker::console_error!("settlement failed for {token}: {}", failures.join("; "));
-        return json_error(
-            502,
-            "settlement_failed",
-            "The payment network couldn't settle this payment right now. Nothing was charged; try again shortly.",
-        );
+    // A facilitator that timed out may still have broadcast the transfer, and one that
+    // failed after another's attempt may have found the nonce spent. Before telling the
+    // payer nothing was charged, ask the USDC contract (Round 6, R6-05).
+    let settled = match settled {
+        Some(s) => s,
+        None if settle_tried => match authorization_used(env, &auth_from, &auth_nonce).await {
+            Some(true) => {
+                worker::console_log!("settled (found on-chain) after: {}", failures.join("; "));
+                x402::SettleResponse {
+                    success: true,
+                    transaction: String::new(),
+                    network: offered.network.clone(),
+                    payer: Some(auth_from.clone()),
+                    error_reason: None,
+                }
+            }
+            Some(false) => {
+                end(None).await?;
+                worker::console_error!("settlement failed for {token}: {}", failures.join("; "));
+                return json_error(
+                    502,
+                    "settlement_failed",
+                    "The payment network couldn't settle this payment right now. Nothing was charged; try again shortly.",
+                );
+            }
+            None => {
+                // Can't tell. Keep the token locked (it reopens after the settlement
+                // timeout) rather than invite a second payment.
+                worker::console_error!(
+                    "settlement outcome unknown for {token}: {}",
+                    failures.join("; ")
+                );
+                return json_error(
+                    502,
+                    "settlement_pending",
+                    "The payment network hasn't confirmed this payment yet. Don't pay again; check this page in a few minutes.",
+                );
+            }
+        },
+        None => {
+            end(None).await?;
+            worker::console_error!("settlement failed for {token}: {}", failures.join("; "));
+            return json_error(
+                502,
+                "settlement_failed",
+                "The payment network couldn't settle this payment right now. Nothing was charged; try again shortly.",
+            );
+        }
     };
     if !failures.is_empty() {
         worker::console_log!("settled after failover: {}", failures.join("; "));
@@ -509,6 +569,35 @@ async fn receipt(
     .run()
     .await?;
     Ok(())
+}
+
+/// Whether an EIP-3009 authorization was spent: `authorizationState(from, nonce)` on the
+/// asset contract, read through `CHAIN_RPC_URL`. `None` when the chain can't be asked.
+async fn authorization_used(env: &Env, from: &str, nonce: &str) -> Option<bool> {
+    let from = from.trim_start_matches("0x");
+    let nonce = nonce.trim_start_matches("0x");
+    if from.len() != 40
+        || nonce.len() != 64
+        || !(from.chars().chain(nonce.chars())).all(|c| c.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let data = format!("0xe94a0102{:0>64}{nonce}", from.to_ascii_lowercase());
+    let call = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "eth_call",
+        "params": [{ "to": var(env, "X402_ASSET"), "data": data }, "latest"],
+    });
+    let headers = Headers::new();
+    headers.set("Content-Type", "application/json").ok()?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_headers(headers)
+        .with_body(Some(JsValue::from_str(&call.to_string())));
+    let req = Request::new_with_init(&var(env, "CHAIN_RPC_URL"), &init).ok()?;
+    let mut r = Fetch::Request(req).send().await.ok()?;
+    let v: serde_json::Value = r.json().await.ok()?;
+    let word = v["result"].as_str()?.trim_start_matches("0x");
+    Some(word.chars().any(|c| c != '0'))
 }
 
 /// TXT records at `name` through DNS over HTTPS. A record split into several strings is

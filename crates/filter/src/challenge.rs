@@ -49,9 +49,9 @@ pub struct Hold<'a> {
     pub expires_at: u64,
 }
 
-/// Stores the held copy for option C under `held/<token>/<message key>.eml` and registers
-/// it with the token's Durable Object, which prices every message waiting under the
-/// token together. The cron deletes held copies after the hold TTL; an R2 lifecycle rule
+/// Registers a challenged message with the token's Durable Object, which prices every
+/// message waiting under the token together, then stores its copy under
+/// `held/<token>/<message key>.eml`. A duplicate is never written. The cron deletes held copies after the hold TTL; an R2 lifecycle rule
 /// on `held/` is the 7-day backstop.
 pub async fn hold(env: &Env, raw: &[u8], h: &Hold<'_>) -> Result<(HoldResult, String)> {
     let id = token::message_key(h.message_id);
@@ -66,45 +66,67 @@ pub async fn hold(env: &Env, raw: &[u8], h: &Hold<'_>) -> Result<(HoldResult, St
         ("price_musd".to_string(), h.price.to_string()),
         ("expires_at".to_string(), h.expires_at.to_string()),
     ]);
-    let bucket = env.bucket("MESSAGES")?;
-    // Copy first, so a registered hold always has its copy.
-    bucket
-        .put(&key, raw.to_vec())
-        .custom_metadata(meta)
-        .execute()
-        .await?;
+    // Ask the token first. A duplicate (a resend of a message already paid for and
+    // released, or being released) must never touch R2: its copy may be the one the
+    // release job is about to send (Round 6, R6-02; observed in H6).
     let req = HoldRequest {
         mta_domain: h.mta_domain.to_string(),
         mail_from: h.from.to_string(),
         rcpt_to: h.to.to_string(),
         held: Held {
-            id,
+            id: id.clone(),
             price_musd: h.price,
             received_at: h.received_at,
             expires_at: h.expires_at,
         },
     };
+    let out: HoldResult = token_call(env, h.token, "/hold", &serde_json::to_string(&req)?).await?;
+    if out == HoldResult::Duplicate {
+        return Ok((out, key));
+    }
+    let put = env
+        .bucket("MESSAGES")?
+        .put(&key, raw.to_vec())
+        .custom_metadata(meta)
+        .execute()
+        .await;
+    if let Err(e) = put {
+        // Withdraw the hold so the 402 never quotes a message with no copy.
+        let body = serde_json::json!({ "id": id }).to_string();
+        if let Err(u) = token_call::<serde_json::Value>(env, h.token, "/unhold", &body).await {
+            worker::console_error!("unhold failed for {}: {u}", h.token);
+        }
+        return Err(e);
+    }
+    Ok((out, key))
+}
+
+async fn token_call<T: serde::de::DeserializeOwned>(
+    env: &Env,
+    token: &str,
+    path: &str,
+    body: &str,
+) -> Result<T> {
     let stub = env
         .durable_object("TOKEN")?
-        .id_from_name(h.token)?
+        .id_from_name(token)?
         .get_stub()?;
     let mut init = RequestInit::new();
     init.with_method(Method::Post)
-        .with_body(Some(JsValue::from_str(&serde_json::to_string(&req)?)));
+        .with_body(Some(JsValue::from_str(body)));
     let mut r = stub
-        .fetch_with_request(Request::new_with_init("https://token/hold", &init)?)
+        .fetch_with_request(Request::new_with_init(
+            &format!("https://token{path}"),
+            &init,
+        )?)
         .await?;
     if r.status_code() != 200 {
         return Err(worker::Error::RustError(format!(
-            "token hold failed: HTTP {}",
+            "token {path} failed: HTTP {}",
             r.status_code()
         )));
     }
-    let out: HoldResult = r.json().await?;
-    if out == HoldResult::Duplicate {
-        bucket.delete(&key).await?;
-    }
-    Ok((out, key))
+    r.json().await
 }
 
 /// Deletes held copies past their `expires_at`. Returns how many were deleted.

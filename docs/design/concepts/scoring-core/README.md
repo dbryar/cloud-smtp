@@ -30,3 +30,13 @@ New-sender trust scores with no history: SPF + DKIM + DMARC pass → 62.5 (free)
 - DKIM key fingerprint as the strongest identity needs a DNS lookup over HTTPS; deferred.
 - Protected brand list: where operators set it (`config:v1` or `DIR_DB`).
 - Wasm size: the filter grew from 212 to 567 KiB gzipped with `psl` and `idna`. Fine for now (limit 3 MB free, 10 MB paid).
+
+## Round 6–7 resolutions
+
+From the Round 6 scenario validation (six perspectives, all concepts together; issue ids R6-nn in STATUS). **Built** = fixed in code in Round 7; the rest is design, built in the phase named.
+
+- **R6-10.** Complaints count as a rate over volume from the complaining recipient's domain, deduplicated per recipient per domain key, weighted by the complainer's tenure; one recipient domain can move a sender's score by a bounded amount. Lands with the complaint source (storage project).
+- **R6-11.** Owner decision (2026-12-07): paid release is neutral (`delivered_paid`, no reward) but attributable; an unpaid expired hold is a small penalty once per token. Not paying therefore lowers the score; paying doesn't raise it.
+- **R6-13.** An SPF-only first contact scores in the challenge band, and because a 402 needs DKIM from the MAIL FROM organization, it gets the generic reject, not a price. This is the Round 3 DKIM rule working as intended; the whitepaper and draft are aligned to it.
+- **R6-19.** Identity uses the passing DKIM signature aligned with the MAIL FROM organization, not the first one listed.
+

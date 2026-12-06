@@ -38,3 +38,11 @@ A single `|` replaces Go's `||` (owner: `||` reads as OR).
 ## Open Questions
 - ⏸️ What is `mta_domain` under Email Routing (no HELO or rDNS)? Candidates: DKIM `d=`, SPF `smtp.mailfrom` domain. Shared with [challenge-flow](../challenge-flow/README.md).
 - ✅ B = 0.0001 USD (100 µUSD), paid in a cheap coin (owner, Round 2). Settled through [pay-worker](../pay-worker/README.md)'s first rail.
+
+## Round 6–7 resolutions
+
+From the Round 6 scenario validation (six perspectives, all concepts together; issue ids R6-nn in STATUS). **Built** = fixed in code in Round 7; the rest is design, built in the phase named.
+
+- **R6-12.** The `price=` in a 402 is the total of the messages that quote covers (the quoted set), not a running total. A hold whose quote would exceed the direct-payment cap is rejected generically.
+- **R6-25.** Settlement gas on mainnet likely exceeds sub-cent prices; who pays it at volume, and whether a price floor near settlement cost is needed, is an H5 question.
+
