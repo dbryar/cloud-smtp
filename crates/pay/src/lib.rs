@@ -1,40 +1,530 @@
-//! Payment Worker for the edge-mail gateway: answers HTTP 402 and settles payments.
+//! Payment Worker for the edge-mail gateway: answers HTTP 402 (x402 v2) for held mail,
+//! settles payments through an x402 facilitator, and releases what was paid for.
+//! Design: `docs/design/concepts/pay-worker/README.md`.
 //!
-//! Phase 0 scaffold: routes and the `Token` Durable Object exist but return 501.
-//! Design: `docs/design/concepts/pay-worker/README.md` (first rail: x402, USDC on Base).
+//! Routes:
+//! - `GET /t/{token}`: 402 with `PAYMENT-REQUIRED`; a browser gets the payment page.
+//!   With a `PAYMENT-SIGNATURE` header it pays, as x402 clients expect.
+//! - `POST /t/{token}/pay`: pays (`PAYMENT-SIGNATURE` header).
 
+mod page;
+mod release;
+mod token_do;
+
+pub use token_do::Token;
+
+use edge_mail_core::token::{self, DIRECT_CAP_MUSD, Held, Payment, SettleError, State};
+use edge_mail_core::x402::{self, Rail, Requirements};
+use release::Job;
 use worker::{
-    Context, DurableObject, Env, Request, Response, Result, RouteContext, Router, State,
-    durable_object, event,
+    Context, Env, Fetch, Headers, MessageBatch, MessageExt, Method, Request, RequestInit, Response,
+    Result, RouteContext, Router, event, wasm_bindgen::JsValue,
 };
+
+fn now_secs() -> u64 {
+    worker::Date::now().as_millis() / 1000
+}
+
+fn var(env: &Env, name: &str) -> String {
+    env.var(name).map(|v| v.to_string()).unwrap_or_default()
+}
+
+fn rail(env: &Env) -> Rail {
+    Rail {
+        network: var(env, "X402_NETWORK"),
+        asset: var(env, "X402_ASSET"),
+        asset_name: var(env, "X402_ASSET_NAME"),
+        asset_version: var(env, "X402_ASSET_VERSION"),
+        pay_to: var(env, "WALLET_ADDR"),
+        max_timeout_secs: 300,
+    }
+}
+
+fn price_str(musd: u64) -> String {
+    format!("{}.{:06}", musd / 1_000_000, musd % 1_000_000)
+}
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     Router::new()
-        .get_async("/t/:token", not_implemented)
-        .post_async("/t/:token/pay", not_implemented)
+        .get_async("/t/:token", |req, ctx| async move {
+            gate(req, ctx, false).await
+        })
+        .post_async("/t/:token/pay", |req, ctx| async move {
+            gate(req, ctx, true).await
+        })
         .run(req, env)
         .await
 }
 
-async fn not_implemented(_req: Request, _ctx: RouteContext<()>) -> Result<Response> {
-    Response::error("payment gate not implemented yet", 501)
+#[event(queue)]
+async fn queue(batch: MessageBatch<Job>, env: Env, _ctx: Context) -> Result<()> {
+    for m in batch.messages()? {
+        match release::run(&env, m.body()).await {
+            Ok(done) => {
+                worker::console_log!("release: {done}");
+                m.ack();
+            }
+            Err(e) => {
+                worker::console_error!(
+                    "release {}/{} failed, retrying: {e}",
+                    m.body().token,
+                    m.body().id
+                );
+                m.retry();
+            }
+        }
+    }
+    Ok(())
 }
 
-/// One instance per token hash. Holds pending → paid → consumed (or expired) and the held
-/// message key, so paying and consuming a token is a single atomic step.
-#[durable_object]
-pub struct Token {
-    #[allow(dead_code)]
-    state: State,
+// ---- Durable Object calls ----
+
+async fn token_call(
+    env: &Env,
+    token: &str,
+    method: Method,
+    path: &str,
+    body: Option<String>,
+) -> Result<Response> {
+    let stub = env
+        .durable_object("TOKEN")?
+        .id_from_name(token)?
+        .get_stub()?;
+    let mut init = RequestInit::new();
+    init.with_method(method);
+    if let Some(b) = body {
+        init.with_body(Some(JsValue::from_str(&b)));
+    }
+    stub.fetch_with_request(Request::new_with_init(
+        &format!("https://token{path}"),
+        &init,
+    )?)
+    .await
 }
 
-impl DurableObject for Token {
-    fn new(state: State, _env: Env) -> Self {
-        Self { state }
+async fn token_state(env: &Env, token: &str) -> Result<State> {
+    token_call(env, token, Method::Get, "/state", None)
+        .await?
+        .json()
+        .await
+}
+
+// ---- Responses ----
+
+fn wants_html(req: &Request) -> bool {
+    req.headers()
+        .get("Accept")
+        .ok()
+        .flatten()
+        .is_some_and(|a| a.contains("text/html"))
+}
+
+fn json_error(status: u16, error: &str, message: &str) -> Result<Response> {
+    Ok(
+        Response::from_json(&serde_json::json!({ "error": error, "message": message }))?
+            .with_status(status),
+    )
+}
+
+fn html(status: u16, body: String) -> Result<Response> {
+    let mut r = Response::from_html(body)?.with_status(status);
+    r.headers_mut().set("Cache-Control", "no-store")?;
+    r.headers_mut().set(
+        "Content-Security-Policy",
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    )?;
+    Ok(r)
+}
+
+/// 402 with the x402 `PAYMENT-REQUIRED` header (and the same JSON as the body).
+fn payment_required(
+    rail: &Rail,
+    total: u64,
+    url: &str,
+    error: Option<&str>,
+    body: Option<String>,
+) -> Result<Response> {
+    let pr = x402::payment_required(rail, total, url, error);
+    let encoded = x402::b64_encode(serde_json::to_string(&pr)?.as_bytes());
+    let mut r = match body {
+        Some(page) => html(402, page)?,
+        None => Response::from_json(&pr)?.with_status(402),
+    };
+    r.headers_mut().set(x402::HEADER_REQUIRED, &encoded)?;
+    r.headers_mut().set("Cache-Control", "no-store")?;
+    Ok(r)
+}
+
+// ---- The gate ----
+
+async fn gate(req: Request, ctx: RouteContext<()>, pay_route: bool) -> Result<Response> {
+    let env = &ctx.env;
+    let token = ctx
+        .param("token")
+        .map(String::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let browser = wants_html(&req) && !pay_route;
+    let gone = |status: u16, title: &str, text: &str, code: &str| {
+        if browser {
+            html(status, page::message(title, text))
+        } else {
+            json_error(status, code, text)
+        }
+    };
+    if !token::valid_token(&token) {
+        return gone(
+            404,
+            "Link not recognized",
+            "This payment link isn't valid.",
+            "not_found",
+        );
+    }
+    let now = now_secs();
+    let state = token_state(env, &token).await?;
+    if state.mta_domain.is_empty() {
+        return gone(
+            404,
+            "Nothing to pay",
+            "There's no held message for this link. It may have expired.",
+            "not_found",
+        );
+    }
+    let total = state.total(now);
+    if total == 0 {
+        return if state.payments.is_empty() {
+            gone(
+                410,
+                "Payment window closed",
+                "The held message expired before it was paid for. Send it again if you still want it delivered.",
+                "expired",
+            )
+        } else {
+            gone(
+                200,
+                "Already paid",
+                "This message was paid for and delivered. There's nothing more to pay.",
+                "paid",
+            )
+        };
     }
 
-    async fn fetch(&self, _req: Request) -> Result<Response> {
-        Response::error("token state not implemented yet", 501)
+    let rail = rail(env);
+    let url = req.url()?;
+    let url = format!(
+        "{}://{}/t/{token}",
+        url.scheme(),
+        url.host_str().unwrap_or_default()
+    );
+    let offered = x402::requirements(&rail, total);
+    let service_key = econfri_key(&state.mta_domain).await;
+    let signature = req.headers().get(x402::HEADER_SIGNATURE)?;
+
+    if let Some(sig) = signature {
+        if service_key {
+            // Draft 6.2.1: only the sending service may pay, in a request it signs (H6).
+            return json_error(
+                403,
+                "service_payment_required",
+                "The sender's mail service publishes an ECONFRI key, so only it can pay for this message.",
+            );
+        }
+        if total > DIRECT_CAP_MUSD {
+            return json_error(
+                403,
+                "over_direct_cap",
+                "This amount is above the limit for direct payment.",
+            );
+        }
+        return settle(env, &token, &state, &rail, &offered, &url, &sig, now).await;
     }
+    if pay_route {
+        return json_error(
+            400,
+            "missing_payment",
+            "Send the payment in a PAYMENT-SIGNATURE header.",
+        );
+    }
+
+    let page = browser.then(|| {
+        let payable: Vec<&Held> = state.payable(now).collect();
+        let view = page::View {
+            mail_from: &state.mail_from,
+            rcpt_to: &state.rcpt_to,
+            count: payable.len(),
+            first_received: payable.iter().map(|h| h.received_at).min().unwrap_or(now),
+            expires: payable.iter().map(|h| h.expires_at).min().unwrap_or(now)
+                - token::EXPIRY_MARGIN_SECS,
+            price: &price_str(total),
+            network_label: &network_label(&rail.network),
+            requirements: &offered,
+        };
+        if service_key {
+            page::service_only(&view)
+        } else if total > DIRECT_CAP_MUSD {
+            page::message(
+                "Can't be paid here",
+                "This amount is above the limit for direct payment.",
+            )
+        } else {
+            page::pay(&view)
+        }
+    });
+    payment_required(&rail, total, &url, None, page)
+}
+
+fn network_label(network: &str) -> String {
+    match network {
+        "eip155:84532" => "Base Sepolia (testnet)".into(),
+        "eip155:8453" => "Base".into(),
+        other => other.into(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn settle(
+    env: &Env,
+    token: &str,
+    state: &State,
+    rail: &Rail,
+    offered: &Requirements,
+    url: &str,
+    sig: &str,
+    now: u64,
+) -> Result<Response> {
+    let total: u64 = offered.amount.parse().unwrap_or_default();
+    let payload = match x402::decode_payment(sig, offered) {
+        Ok(p) => p,
+        Err(x402::PayloadError::Terms) => {
+            return payment_required(rail, total, url, Some("amount_changed"), None)
+                .map(|r| r.with_status(402));
+        }
+        Err(e) => {
+            return json_error(
+                400,
+                "invalid_payment",
+                &format!("Payment couldn't be read ({e:?})."),
+            );
+        }
+    };
+
+    let begin = token_call(
+        env,
+        token,
+        Method::Post,
+        "/begin",
+        Some(serde_json::json!({ "amount": total }).to_string()),
+    )
+    .await?;
+    if begin.status_code() == 409 {
+        let mut begin = begin;
+        return match begin.json::<SettleError>().await? {
+            SettleError::Busy => json_error(
+                409,
+                "busy",
+                "Another payment for this message is being processed. Wait a moment and reload.",
+            ),
+            SettleError::AmountChanged { .. } => json_error(
+                402,
+                "amount_changed",
+                "Another message was held since this page loaded, so the price changed. Reloading…",
+            ),
+            SettleError::NothingPending => {
+                json_error(410, "expired", "There's nothing left to pay for.")
+            }
+        };
+    }
+
+    let body = x402::facilitator_body(&payload, offered);
+    let end = |payment: Option<Payment>| async move {
+        token_call(
+            env,
+            token,
+            Method::Post,
+            "/end",
+            Some(serde_json::json!({ "payment": payment }).to_string()),
+        )
+        .await
+    };
+
+    let verify: x402::VerifyResponse = match facilitator(env, "verify", &body).await {
+        Ok(v) => v,
+        Err(e) => {
+            end(None).await?;
+            return json_error(
+                502,
+                "facilitator_unavailable",
+                &format!("The payment network didn't answer ({e}). Nothing was charged."),
+            );
+        }
+    };
+    if !verify.is_valid {
+        end(None).await?;
+        let why = verify.invalid_reason.unwrap_or_else(|| "invalid".into());
+        return json_error(
+            402,
+            &why,
+            &format!("The payment was refused ({why}). Nothing was charged."),
+        );
+    }
+    let settled: x402::SettleResponse = match facilitator(env, "settle", &body).await {
+        Ok(s) => s,
+        Err(e) => {
+            // Unknown outcome: reopen, and the authorization's nonce stops a double spend.
+            end(None).await?;
+            return json_error(
+                502,
+                "facilitator_unavailable",
+                &format!("The payment network didn't answer ({e})."),
+            );
+        }
+    };
+    if !settled.success {
+        end(None).await?;
+        let why = settled
+            .error_reason
+            .clone()
+            .unwrap_or_else(|| "settle_failed".into());
+        return json_error(
+            402,
+            &why,
+            &format!("The payment didn't go through ({why}). Nothing was charged."),
+        );
+    }
+
+    let payer = settled.payer.clone().or(verify.payer).unwrap_or_default();
+    let payment = Payment {
+        amount_musd: total,
+        tx: settled.transaction.clone(),
+        payer: payer.clone(),
+        network: settled.network.clone(),
+        at: now,
+        released: Vec::new(),
+    };
+    let mut ended = end(Some(payment)).await?;
+    let released: Vec<Held> = ended.json().await?;
+    let queue = env.queue("RELEASE_QUEUE")?;
+    for h in &released {
+        queue
+            .send(Job {
+                token: token.to_string(),
+                id: h.id.clone(),
+            })
+            .await?;
+    }
+    worker::console_log!(
+        "paid: {}",
+        serde_json::json!({ "token": token, "amount_musd": total, "tx": settled.transaction, "released": released.len() })
+    );
+    if let Err(e) = receipt(env, token, state, total, released.len(), &settled, &payer).await {
+        worker::console_error!("receipt write failed for {token}: {e}");
+    }
+
+    let mut r = Response::from_json(&serde_json::json!({
+        "paid": true,
+        "released": released.len(),
+        "transaction": settled.transaction,
+        "network": settled.network,
+    }))?;
+    r.headers_mut().set(
+        x402::HEADER_RESPONSE,
+        &x402::b64_encode(serde_json::to_string(&settled)?.as_bytes()),
+    )?;
+    Ok(r)
+}
+
+async fn facilitator<T: serde::de::DeserializeOwned>(
+    env: &Env,
+    op: &str,
+    body: &serde_json::Value,
+) -> Result<T> {
+    let base = var(env, "FACILITATOR_URL");
+    let headers = Headers::new();
+    headers.set("Content-Type", "application/json")?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_headers(headers)
+        .with_body(Some(JsValue::from_str(&body.to_string())));
+    let mut r = Fetch::Request(Request::new_with_init(
+        &format!("{}/{op}", base.trim_end_matches('/')),
+        &init,
+    )?)
+    .send()
+    .await?;
+    let text = r.text().await?;
+    serde_json::from_str(&text).map_err(|e| {
+        worker::Error::RustError(format!(
+            "facilitator {op} HTTP {}: {e}: {}",
+            r.status_code(),
+            &text[..text.len().min(300)]
+        ))
+    })
+}
+
+async fn receipt(
+    env: &Env,
+    token: &str,
+    state: &State,
+    total: u64,
+    messages: usize,
+    s: &x402::SettleResponse,
+    payer: &str,
+) -> Result<()> {
+    let db = env.d1("REP_DB")?;
+    db.prepare(
+        "INSERT INTO payment_receipts (token_hash, mta_domain, mail_from, rcpt_to, price_musd, messages, \
+         adapter, network, payer, tx_ref) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'x402-exact', ?7, ?8, ?9) \
+         ON CONFLICT (tx_ref) DO NOTHING",
+    )
+    .bind(&[
+        token.into(),
+        state.mta_domain.as_str().into(),
+        state.mail_from.as_str().into(),
+        state.rcpt_to.as_str().into(),
+        JsValue::from_f64(total as f64),
+        JsValue::from_f64(messages as f64),
+        s.network.as_str().into(),
+        payer.into(),
+        s.transaction.as_str().into(),
+    ])?
+    .run()
+    .await?;
+    Ok(())
+}
+
+/// Whether the MTA domain publishes an ECONFRI payment key (`_econfri.<domain>` TXT
+/// starting `v=ECONFRI1`; the record format is provisional until H6). A lookup failure
+/// counts as no key: the direct path then stays open, as it is for every sender today.
+async fn econfri_key(mta_domain: &str) -> bool {
+    if mta_domain.is_empty()
+        || !mta_domain
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return false;
+    }
+    let url = format!("https://cloudflare-dns.com/dns-query?name=_econfri.{mta_domain}&type=TXT");
+    let headers = Headers::new();
+    let _ = headers.set("Accept", "application/dns-json");
+    let mut init = RequestInit::new();
+    init.with_headers(headers);
+    let Ok(req) = Request::new_with_init(&url, &init) else {
+        return false;
+    };
+    let Ok(mut r) = Fetch::Request(req).send().await else {
+        return false;
+    };
+    let Ok(v) = r.json::<serde_json::Value>().await else {
+        return false;
+    };
+    v["Answer"].as_array().is_some_and(|a| {
+        a.iter().any(|rr| {
+            rr["data"].as_str().is_some_and(|d| {
+                d.trim_matches('"')
+                    .to_ascii_lowercase()
+                    .starts_with("v=econfri1")
+            })
+        })
+    })
 }

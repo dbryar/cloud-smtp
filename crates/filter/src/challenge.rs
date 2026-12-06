@@ -5,8 +5,10 @@
 //! message, so one that does is fraudulent. Design: `docs/design/concepts/challenge-flow/`.
 
 use edge_mail_core::gate::MicroUsd;
+use edge_mail_core::token::{self, Held, HoldRequest, HoldResult};
 use std::collections::HashMap;
-use worker::{Env, Result};
+use worker::wasm_bindgen::JsValue;
+use worker::{Env, Method, Request, RequestInit, Result};
 
 pub fn price_str(price: MicroUsd) -> String {
     format!("{}.{:06}", price / 1_000_000, price % 1_000_000)
@@ -32,30 +34,77 @@ pub fn reason(price: MicroUsd, token: &str, link: &str) -> String {
     )
 }
 
-/// Stores the held copy for option C. The cron deletes it after the hold TTL; an R2
-/// lifecycle rule on `held/` is the 7-day backstop.
-pub async fn hold(
-    env: &Env,
-    raw: &[u8],
-    token: &str,
-    from: &str,
-    to: &str,
-    price: MicroUsd,
-    expires_at: u64,
-) -> Result<String> {
-    let key = format!("held/{token}.eml");
+/// A challenged message to hold.
+pub struct Hold<'a> {
+    pub token: &'a str,
+    pub message_id: &'a str,
+    pub mta_domain: &'a str,
+    pub from: &'a str,
+    pub to: &'a str,
+    /// How the pay Worker delivers it once paid: the domain's mode and destination.
+    pub deliver_mode: &'a str,
+    pub deliver_to: &'a str,
+    pub price: MicroUsd,
+    pub received_at: u64,
+    pub expires_at: u64,
+}
+
+/// Stores the held copy for option C under `held/<token>/<message key>.eml` and registers
+/// it with the token's Durable Object, which prices every message waiting under the
+/// token together. The cron deletes held copies after the hold TTL; an R2 lifecycle rule
+/// on `held/` is the 7-day backstop.
+pub async fn hold(env: &Env, raw: &[u8], h: &Hold<'_>) -> Result<(HoldResult, String)> {
+    let id = token::message_key(h.message_id);
+    let key = format!("held/{}/{id}.eml", h.token);
+    let rcpt_domain = h.to.rsplit_once('@').map_or("", |(_, d)| d);
     let meta = HashMap::from([
-        ("from".to_string(), from.to_string()),
-        ("to".to_string(), to.to_string()),
-        ("price_musd".to_string(), price.to_string()),
-        ("expires_at".to_string(), expires_at.to_string()),
+        ("from".to_string(), h.from.to_string()),
+        ("to".to_string(), h.to.to_string()),
+        ("rcpt_domain".to_string(), rcpt_domain.to_string()),
+        ("deliver_mode".to_string(), h.deliver_mode.to_string()),
+        ("deliver_to".to_string(), h.deliver_to.to_string()),
+        ("price_musd".to_string(), h.price.to_string()),
+        ("expires_at".to_string(), h.expires_at.to_string()),
     ]);
-    env.bucket("MESSAGES")?
+    let bucket = env.bucket("MESSAGES")?;
+    // Copy first, so a registered hold always has its copy.
+    bucket
         .put(&key, raw.to_vec())
         .custom_metadata(meta)
         .execute()
         .await?;
-    Ok(key)
+    let req = HoldRequest {
+        mta_domain: h.mta_domain.to_string(),
+        mail_from: h.from.to_string(),
+        rcpt_to: h.to.to_string(),
+        held: Held {
+            id,
+            price_musd: h.price,
+            received_at: h.received_at,
+            expires_at: h.expires_at,
+        },
+    };
+    let stub = env
+        .durable_object("TOKEN")?
+        .id_from_name(h.token)?
+        .get_stub()?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post)
+        .with_body(Some(JsValue::from_str(&serde_json::to_string(&req)?)));
+    let mut r = stub
+        .fetch_with_request(Request::new_with_init("https://token/hold", &init)?)
+        .await?;
+    if r.status_code() != 200 {
+        return Err(worker::Error::RustError(format!(
+            "token hold failed: HTTP {}",
+            r.status_code()
+        )));
+    }
+    let out: HoldResult = r.json().await?;
+    if out == HoldResult::Duplicate {
+        bucket.delete(&key).await?;
+    }
+    Ok((out, key))
 }
 
 /// Deletes held copies past their `expires_at`. Returns how many were deleted.

@@ -1,6 +1,6 @@
 # cloud-smtp (Edge Mail gateway) — Design Status
 
-**Current Round**: Round 3 — phase 3 filter pipeline live on the spike domain
+**Current Round**: Round 4 — validating the proposal (phase 3 filter live; plan in proposal-validation)
 **Last Updated**: 2026-12-06
 **Source**: "Edge Mail: Rust-on-Workers Redesign of cloud-smtp", rev 37 (https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq), archived in [archive/](archive/edge-mail-design-doc-rev37.txt), with the owner's answers of 2026-12-04 applied on top.
 
@@ -24,7 +24,8 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | Lookups, greylist, rate limits, Spamhaus (cached), trust + phishing + rules, verdict, delivery, feedback consumer, shadow mode per domain |
 | [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | One trust score drives the gate; complaints capped at 25 and counted once per recipient. Reputation, identity (PSL), trust, rules (`header_contains` evaluated), phishing, `gate::decide` |
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
-| [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | First rail proposed: x402, USDC on Base. Spike: facilitator minimums |
+| [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks. H7 passed; H1/H2 shadow period running on nexustech until 2026-12-20 |
+| [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟡 Medium | ✅ Built | x402 v2 on Base Sepolia via x402.org; Token DO; release by send_email. H4 passed (released 5.5 s after payment). Before mainnet: dead-letter queue or refund for failed releases |
 
 Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 🔴 Exploring · ⚠️ Conflicting.
 
@@ -48,7 +49,7 @@ Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 
 ## Risk & Unknowns
 
 **High-risk items**:
-- **Live mail on the test zone** (🟠, Round 3). The spikes and shadow mode use `nexustech.com.au`, which is already on Cloudflare. Its MX reaches the legacy server today, and enabling Email Routing on the apex would repoint it. Email Routing refuses to onboard a zone with non-Cloudflare MX records, so it can't run beside live mail. **Phase 1 spikes therefore run on `opencall-api.com`** (on Cloudflare, no prior MX, no live mail). Email Routing was enabled there on 2026-12-04, with the catch-all set to `edge-mail-filter`. Moving nexustech's live mail is deferred to shadow mode.
+- **Live mail on the test zone** (🟠, Round 3). The spikes and shadow mode use `nexustech.com.au`, which is already on Cloudflare. Its MX reaches the legacy server today, and enabling Email Routing on the apex would repoint it. Email Routing refuses to onboard a zone with non-Cloudflare MX records, so it can't run beside live mail. **Phase 1 spikes therefore run on `opencall-api.com`** (on Cloudflare, no prior MX, no live mail). Email Routing was enabled there on 2026-12-04, with the catch-all set to `edge-mail-filter`. Moving nexustech's live mail is deferred to shadow mode. **Done 2026-12-06**: nexustech is on Email Routing in shadow mode.
 - **No 4xx from Email Routing** (📚 documented). Any "deny for retry" is a permanent 5xx, so the sending MTA will not retry by itself. This drives challenge-flow.
 - **workers-rs is Beta** (📚). `mail-parser` on wasm32 is not yet confirmed. Phase 0 CI's wasm32 build is the first check.
 - **Forward destinations must be verified addresses** (📚). This limits the forward option in delivery.
@@ -74,9 +75,13 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 
 ### Non-blocking
 3. What is the "MTA domain" in the token hash, given that Email Routing hides HELO and rDNS? Candidates: DKIM `d=`, SPF `smtp.mailfrom` domain, or the From domain.
-4. Which domains go first in shadow mode?
+4. ~~Which domains go first in shadow mode?~~ nexustech.com.au (2026-12-06).
 
 ## Recent Decisions
+- 2026-12-06 (Round 4): **H4 passed**: a person paid from the bounce with a browser wallet, and the held message was released 5.5 s later and delivered once. Released copies keep only header fields Cloudflare's `send_email` allows, and carry the original Message-ID in `X-Original-Message-ID`.
+- 2026-12-06 (Round 4): **Phase 5 pay Worker built and deployed on Base Sepolia** ([pay-worker](concepts/pay-worker/README.md)). Owner decisions: a released copy is re-sent with From rewritten via the recipient domain (original in Reply-To and Original-From); one payment releases every message waiting under a token, priced as their sum; the testnet receiving key is generated and kept outside the repo. **H3, first provider:** a Microsoft 365 tenant behind Proofpoint keeps the 402 in the SMTP transcript but truncates the summary line and rewrites the pay link through URL Defense, so the draft can't rely on people checking the link's domain.
+- 2026-12-06 (Round 4): **nexustech.com.au moved to Email Routing in shadow mode** (owner go-ahead). Catch-all to `edge-mail-filter`, forwarding to the existing mailboxes; the shadow period (H1/H2) runs to 2026-12-20. Verdicts are read from Workers Logs and the delivered headers; no separate stats store (owner: Cloudflare already provides logging). **H7 passed**: a domain spoofed through its own SPF gets no 402 and no domain reputation.
+- 2026-12-06 (Round 4): Validation plan written ([proposal-validation](concepts/proposal-validation/README.md)): nine hypotheses from the proposal's claims, ordered so the two-week shadow period starts first.
 - 2026-12-06 (Round 3): **Payment is x402 token exchange from supported wallets only. No cards or bank rails, no exceptions, at any stage** (owner: the "no wallet" problem is accepted). This is what makes "a page asking for a card is fake" hold from the first pilot. Draft 6.2 now specifies x402; card and bank payment is forbidden.
 - 2026-12-06 (Round 3): **Abuse model run.** Five scenarios (forged notices, toll receiver organic and with a spoof of your domain, honest-receiver backscatter, reputation poisoning) under five policies. Decisions: (1) **built**: a 402 needs SPF plus DKIM from the MAIL FROM organization, and reputation is attributed to a domain only with its DKIM; unsigned mail is keyed `address#network`. (2) **Payment moves to the sending service, provider by provider** (owner correction): the bounce keeps a payable link for the early days. Once a sending service publishes an ECONFRI key, its users' tokens can only be paid by that service, signed, after it matches the bounce to mail it sent and its user confirms. Draft 4.4, 6.2.1, 6.2.2, 10.1, 11.6–11.8; pay-worker phase 5 has both paths. Adoption isn't modelled (owner: it can't be, only planned for). Instead the deployment path keeps the transition safe at any speed: direct payment never collects card details (wallet hand-off), the sender side is built before wide receiver rollout, each provider switches when it publishes its key, direct payment is removed before standards track, and tripwires speed that up.
 - 2026-12-06 (Round 3): **No payment-request emails.** The option D reply was built and worked live, but the owner removed it: a receiver that emails payment requests makes forged ones believable. Every challenge is now a 402 reject plus a held copy, and only when SPF passed for the envelope sender. The pay link stays in the reject text, same domain only. Draft gains 11.6–11.8 (payment-request fraud, payer requirements, toll receivers and bounce amplification) and the single-`|` token. **Spike opened:** unintended consequences at scale, see [abuse.md](concepts/challenge-flow/abuse.md).

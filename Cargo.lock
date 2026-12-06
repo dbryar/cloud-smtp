@@ -126,6 +126,7 @@ dependencies = [
 name = "edge-mail-pay"
 version = "0.1.0"
 dependencies = [
+ "edge-mail-core",
  "serde",
  "serde_json",
  "wasm-bindgen",

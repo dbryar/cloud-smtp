@@ -34,6 +34,9 @@ pub struct Directory {
     pub known: bool,
     /// The address mail is delivered for: the alias target, else the recipient.
     pub resolved: String,
+    /// The recipient matched an alias, so `resolved` is a full destination address in its
+    /// own right rather than a recipient for the domain's delivery template.
+    pub via_alias: bool,
     pub lists: Vec<lists::Entry>,
 }
 
@@ -112,6 +115,7 @@ pub async fn directory(env: &Env, rcpt: &str) -> Result<Directory> {
     Ok(Directory {
         domain: domain_row,
         known,
+        via_alias: alias.is_some(),
         resolved: alias
             .map(|a| a.target.to_ascii_lowercase())
             .unwrap_or_else(|| rcpt.to_string()),
