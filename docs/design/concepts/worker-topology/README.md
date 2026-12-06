@@ -62,7 +62,7 @@ The `FEEDBACK_QUEUE` consumer is open. It could be in filter (one Worker consume
 
 From the Round 6 scenario validation (six perspectives, all concepts together; issue ids R6-nn in STATUS). **Built** = fixed in code in Round 7; the rest is design, built in the phase named.
 
-- New bindings (planned): `PAY_DB` (D1, pay) for payment data (R6-01); `DIR_DB` bound to pay so release re-resolves the destination (R6-15); a rate limiter on pay and a Host check against the recipient domain (R6-22); an external canary for throw→421 (R6-18).
+- New bindings (planned, phase 9): `PAY_DB` (D1, pay) for payment data (R6-01); admin routes `/admin/…` on pay behind Cloudflare Access for operator actions and status (release-recovery, Round 8); `DIR_DB` bound to pay so release re-resolves the destination (R6-15); a rate limiter on pay and a Host check against the recipient domain (R6-22); an external canary for throw→421 (R6-18).
 - Built in Round 7: var `CHAIN_RPC_URL` on pay (R6-05); R2 lifecycle `released-30d` for release markers (R6-02).
 - **Onboarding (EVO-10).** A domain's `pay.<domain>` route needs a deploy today, against "per-domain config only as rows". Planned: one route per zone added by API at onboarding, and a drain step (held and paid mail) before offboarding.
 

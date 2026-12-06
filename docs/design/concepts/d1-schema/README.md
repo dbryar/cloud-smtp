@@ -37,7 +37,7 @@ There are two D1 databases. `REP_DB` ports the reputation tables from `legacy/go
 
 ## Open Questions
 - ✅ Audit table for paid tokens: `payment_receipts`. Rebuilt in `rep/0002` keyed by settlement transaction (phase 5).
-- ⏸️ Phase 9 ([release-recovery](../release-recovery/README.md)): `rep/0003` creates `settlements` (a write-ahead journal: written before `/settle`, then `settled` or `failed`) and `release_items` (one row per message per settlement: `releasing`, `stalled`, `refund_pending`, `review`, `delivered`, `refunding`, `refunded`). Existing `payment_receipts` rows are copied into `settlements` as `settled`, and the table is dropped.
+- ⏸️ Phase 9 ([release-recovery](../release-recovery/README.md), settled in Round 8): a separate D1 database **`PAY_DB`** (R6-01) with `settlements` (write-ahead journal: `pending`, `settled`, `finishing`, `released`, `failed`; replaces `payment_receipts`, whose rows are copied in) and `release_items` (one row per message per settlement: `releasing`, `sending` with a lease, `stalled`, `refund_pending`, `review`, `refunding`, `delivered`, `refunded`), with partial indexes on the open states. The full column lists are in release-recovery.
 - ✅ The trust scorer's allow/block override comes from `sender_lists` (DIR_DB), via `core::lists` (phase 3).
 
 ## Round 6–7 resolutions
