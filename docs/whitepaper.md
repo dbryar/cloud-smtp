@@ -260,7 +260,7 @@ This is stable. No party has an incentive to deviate.
 
 ## 5. Comparison with HTTP 402
 
-HTTP/1.1 (RFC 2616, 1999) reserved status code 402 for "Payment Required" but never defined its semantics. Twenty-seven years later, it remains unused in any standard. The concept of a protocol-level payment signal for content delivery was anticipated but never implemented.
+HTTP/1.1 (RFC 2616, 1999) reserved status code 402 for "Payment Required" but never defined its semantics. For a quarter of a century it went unused, because there was no practical way to pay a fraction of a cent over the web. That has changed: the open x402 protocol defines how a client pays a 402 response with a stablecoin, settling in seconds for a fraction of a cent, with no account or card network. The payment endpoint in this proposal is an x402 endpoint.
 
 SMTP's situation is different: the infrastructure for temporary rejection (450 responses) and human-readable rejection text with URLs already exists and is widely deployed. Google, Microsoft, and Yahoo routinely embed URLs in SMTP rejection messages pointing to postmaster documentation and appeal forms. The payment gate reuses this exact mechanism -- the only novel element is that the URL leads to a payment endpoint rather than a troubleshooting page.
 
@@ -270,17 +270,20 @@ The SMTP payment gate is, in effect, the realization of HTTP 402's original visi
 
 ## 6. Implementation
 
-A complete reference implementation is available at `github.com/dbryar/cloud-smtp` under the Apache 2.0 license. The implementation includes:
+A reference implementation is available at `github.com/dbryar/cloud-smtp` under the Apache 2.0 license. It is written in Rust and runs on Cloudflare Workers behind Cloudflare Email Routing, so a domain needs no mail server of its own to deploy it:
 
-- **Reputation engine** with per-sender, per-domain, per-IP, and composite scoring
-- **Payment gate** with pluggable payment adapters (mock adapter included; Web3, Stripe, Lightning adapters planned)
-- **Trust scorer** with five weighted signals
-- **Rule engine** for per-mailbox policy customization
-- **SMTP server** with filter hooks at MAIL FROM and RCPT TO
-- **Feedback processor** for post-delivery reputation updates
-- **Lazy decay** with configurable half-life and weekly compaction
+- **Filter Worker**: receives each inbound message from Email Routing, reads Cloudflare's authentication results (SPF, DKIM, DMARC and the client IP), greylists unknown senders, scores the sender, and accepts, challenges or rejects. Accepted mail is forwarded to another MTA or handed to an API, per domain.
+- **Payment Worker**: answers `402 Payment Required` for each challenge token in the x402 style, with USDC on Base as the first rail. A Durable Object per token makes paying and consuming a token atomic.
+- **Core library**: pure Rust with no I/O (scoring, pricing, tokens and authentication parsing), so the same logic can sit behind a conventional SMTP listener.
 
-The server compiles to a single Go binary, requires PostgreSQL for reputation state, and can be deployed in front of any mail store via HTTP delivery webhook.
+Status: the platform behaviour the design depends on has been proven on live mail from Gmail and Postfix: the price and payment link survive in bounce messages, a thrown handler error gives the sender a retryable `421`, and forwarding preserves DKIM. The scoring engine and the payment rail are in progress. An earlier Go implementation, a standalone SMTP server, remains in the repository's history.
+
+### 6.1 The Email Routing Profile
+
+Email Routing decides after DATA rather than at RCPT TO, so the reference implementation adapts the protocol flow in section 3.2:
+
+- Senders that pass DMARC get a temporary failure (`421 4.3.0`), so their own server keeps the message and retries, plus one reply carrying the payment link. The first retry after payment is accepted.
+- Other senders get a permanent rejection whose text carries the price, token and payment URL, for example `555 5.7.1 ECONFRI 402 price=0.000252 USD token=… pay=https://pay.example.org/t/…`. A copy is held for at most 7 days, and payment releases it without a resend.
 
 ---
 
@@ -288,7 +291,7 @@ The server compiles to a single Go binary, requires PostgreSQL for reputation st
 
 ### 7.1 Phase 1: Single-Domain Deployment
 
-Any domain can deploy cloud-smtp as its MX server today. No coordination with other domains is required. The domain immediately benefits from reputation-gated ingress control. This is the minimum viable deployment.
+Any domain can deploy cloud-smtp today, behind Cloudflare Email Routing or as its own MX. No coordination with other domains is required. The domain immediately benefits from reputation-gated ingress control. This is the minimum viable deployment.
 
 ### 7.2 Phase 2: Reputation Federation (Future)
 
