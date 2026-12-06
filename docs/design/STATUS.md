@@ -76,6 +76,7 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. Which domains go first in shadow mode?
 
 ## Recent Decisions
+- 2026-12-06 (Round 3): Greylist at the edge for new or unknown senders, using the thrown-error 4xx. The triplet is keyed on the DMARC domain, or the client /24 or /64. The legacy server's greylisting and postscreen after-220 tests get turned off. See filter-pipeline.
 - 2026-12-06 (Round 3): challenge-flow is a hybrid of C and D. DMARC pass gets a temporary failure plus one `reply()` with the 402 link, and the sender's server keeps the message. Anything else gets `setReject` with the 402 reason plus a held copy (C). C stays as a fallback switch.
 - 2026-12-06 (Round 3): Spamhaus DQS spike paused while the key activates. Use the HTTPS API (`apibl.spamhaus.net/lookup/v1/<ZONE>/<query>`, bearer key) from the Worker rather than DNS-over-HTTPS.
 - 2026-12-04 (Round 2): challenge-flow option C, reject and hold, with the held copy kept at most 7 days (hard cap), 72 h by default.
