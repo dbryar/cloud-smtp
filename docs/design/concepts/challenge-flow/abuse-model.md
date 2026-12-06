@@ -106,7 +106,7 @@ In scenario C, the toll domain's bounces reach your users in the same numbers as
   - 11.8: summarises the model.
 - **Transition (owner, Round 3): keep the payable link in the bounce for the early days.** "A legitimate user will, in the early days, possibly see a 'you need to pay' and a URL … they may go and use that URL to get their email through. In a future where ECONFRI is mainstream, the sending server must support the NDR and match it against a legitimate sent email before presenting a payment message to the user."
   - The switch is **per sending service**. A token is payable directly from the link until its MTA domain publishes an ECONFRI payment key. From then on, only that service can pay (signed), after matching the bounce to mail it sent and getting its user's confirmation.
-  - The direct page shows enough for the sender to recognize their own message, and it never collects card numbers or credentials: payment is a hand-off to the person's own wallet (see Deployment path).
+  - The direct page shows enough for the sender to recognize their own message, and payment is x402 from the person's own wallet only, with no cards (see Deployment path).
   - Draft 6.2.1 and 6.2.2; pay-worker phase 5.
 
 ## Deployment path (a plan, not a forecast)
@@ -125,7 +125,7 @@ flowchart LR
     S2 --> S3[Stage 3: standards track<br/>direct payment removed]
 ```
 
-- **Stage 0, pilots (now).** Receivers like cloud-smtp put the payable link in the bounce, as in the phase 1–2 tests. All receiver-side rules apply: SPF plus aligned DKIM before a 402, DKIM before domain reputation, the $1 ceiling, the link on the recipient's domain. **The direct-payment page never collects card numbers or account credentials.** It hands off to the person's own wallet (x402, USDC on Base, the first rail), which shows the payee and amount and applies its own limits. A genuine ECONFRI flow therefore *never* asks anyone to type a card number into a page, at any stage, so every page that does is fake. This removes mechanism 1 for card harvesting during the transition, not just after it.
+- **Stage 0, pilots (now).** Receivers like cloud-smtp put the payable link in the bounce, as in the phase 1–2 tests. All receiver-side rules apply: SPF plus aligned DKIM before a 402, DKIM before domain reputation, the $1 ceiling, the link on the recipient's domain. **Payment is x402 from a supported wallet only, with no cards and no exceptions** (owner, Round 3). The wallet shows the payee and the amount and applies its own limits. A genuine ECONFRI flow therefore *never* asks anyone to type a card number into a page, at any stage, so every page that does is fake. This removes mechanism 1 for card harvesting during the transition, not just after it. People without a wallet can't pay; the owner accepts that.
 - **Stage 1, sender side before wide receiver rollout.** Build and publish the sending-service side (payment key, matching each bounce to sent mail, payment in the service's own interface) in at least one open-source MTA or mail provider. Do this *before* promoting ECONFRI for wide receiver deployment. Receivers alone shouldn't be pushed ahead of any sender-side support.
 - **Stage 2, wider deployment.** Each sending service switches its users to matched payment when it publishes its key (draft 6.2.1). This is a per-service switch, not a global date.
 - **Stage 3, standards track.** Direct payment (draft 6.2.2) belongs to the Experimental draft only. The draft says a later revision is expected to remove it.
@@ -135,7 +135,7 @@ flowchart LR
 - A receiving domain challenging authenticated first contacts at volume, which looks like a toll receiver. Response: providers suppress it, and operators report it.
 - Direct payments to a domain far beyond its normal inbound volume.
 
-**What people are told, at every stage:** ECONFRI never emails you a bill. You only ever pay for a message *you* sent, never more than $1, and only from your own wallet or your own mail provider. Never type a card number into a page you reached from an email.
+**What people are told, at every stage:** ECONFRI never emails you a bill. You only ever pay for a message *you* sent, never more than $1, and only from your own crypto wallet or your own mail provider. ECONFRI never takes cards, so a page asking for a card number is always fake.
 
 ## Limits
 

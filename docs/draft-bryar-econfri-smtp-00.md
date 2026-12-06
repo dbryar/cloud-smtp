@@ -335,13 +335,22 @@ Table of Contents
    The challenge URI SHOULD resolve to an HTTP endpoint that:
 
    (a)  On GET, returns a response with status 402 (Payment
-        Required) containing:
-        -  The payment amount (in a specified currency)
-        -  Accepted payment methods
-        -  Wallet address or payment destination
+        Required) carrying x402 [X402] payment requirements:
+        -  The payment amount and asset
+        -  The network and the receiver's pay-to address
         -  Token expiry time
-   (b)  On POST with valid payment proof, marks the token as
-        paid and returns 200 OK.
+   (b)  On POST with a valid x402 payment payload, marks the
+        token as paid and returns 200 OK.
+
+   All ECONFRI payment is an x402 token exchange from a wallet,
+   whether the payer is a person (Section 6.2.2) or a sending
+   service (Section 6.2.1).  A payment endpoint MUST NOT accept
+   payment card or bank payments and MUST NOT collect card
+   numbers or account credentials.  There are no exceptions:
+   a genuine ECONFRI payment never involves entering card
+   details, so any request that does is not genuine.  The asset
+   and network are at the receiver's discretion among those x402
+   supports.
 
 6.2.1.  Payment by the Sending Service
 
@@ -376,12 +385,9 @@ Table of Contents
       received, the price and the token's expiry, so that the
       person can recognize a message they actually sent;
    -  MUST NOT exceed ECONFRI-MAX-PRICE (Section 11.6);
-   -  MUST NOT collect payment card numbers or account
-      credentials.  Payment is handed off to the person's own
-      wallet or payment account, which shows the payee and the
-      amount.  A genuine ECONFRI flow therefore never asks a
-      person to enter card details on a page, so any page that
-      does is not genuine.
+   -  MUST accept payment only by x402 from the person's own
+      wallet, which shows the payee and the amount and applies
+      its own limits (Section 6.2).
 
    Direct payment ends for each sending service when it publishes
    a payment key (Section 6.2.1).  It is part of this Experimental
@@ -754,8 +760,10 @@ Table of Contents
    reached from a bounce, and from bounces that no one checks
    against sent mail.  Accordingly:
 
-   -  Direct payment never collects card details (Section 6.2.2),
-      at any stage.
+   -  No ECONFRI payment, direct or by a sending service, uses
+      card or bank rails or collects card details (Section 6.2).
+      All payment is an x402 token exchange from a wallet, at
+      every stage.
 
    -  The sending-service side (Section 6.2.1) SHOULD be
       implemented and available before this extension is
@@ -872,6 +880,9 @@ Table of Contents
    [RFC9421]  Backman, A., Ed., Richer, J., Ed., and M. Sporny,
               "HTTP Message Signatures", RFC 9421,
               DOI 10.17487/RFC9421, February 2024.
+
+   [X402]     x402 Foundation, "x402: An open protocol for internet-
+              native payments", <https://www.x402.org/>.
 
    [HASHCASH] Back, A., "Hashcash - A Denial of Service
               Counter-Measure", August 2002,

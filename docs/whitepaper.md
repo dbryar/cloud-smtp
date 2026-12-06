@@ -116,7 +116,7 @@ Every prior attempt at economic friction for email has failed for one of three r
 
 5. **Payment flows to the recipient's domain.** The MX operator receives the payment directly. There is no intermediary, no certification authority, no centralized toll booth.
 
-6. **Each domain is sovereign.** The receiving domain chooses its own threshold, reject floor, cost parameters, and payment methods. There is no requirement for global coordination.
+6. **Each domain is sovereign.** The receiving domain chooses its own threshold, reject floor, cost parameters, and which x402 assets and networks it accepts. Payment is always an x402 token exchange from a wallet, never a card. There is no requirement for global coordination.
 
 ### 3.2 The Protocol Flow
 
@@ -290,7 +290,7 @@ How fast domains and mail providers adopt ECONFRI can't be predicted, so the pat
 
 ### 7.1 Stage 0: Pilots
 
-Any domain can deploy cloud-smtp today, behind Cloudflare Email Routing or as its own MX, with no coordination. Challenged senders see the 402 in their bounce with a link on the recipient's domain, and can pay from their own wallet. The page never asks for a card number, so a page that does is fake. Receivers issue a challenge only to senders authenticated by SPF and the domain's own DKIM, and charge at most $1.
+Any domain can deploy cloud-smtp today, behind Cloudflare Email Routing or as its own MX, with no coordination. Challenged senders see the 402 in their bounce with a link on the recipient's domain, and can pay from their own wallet by x402. There are no card payments at any stage, so a page that asks for a card is fake. Receivers issue a challenge only to senders authenticated by SPF and the domain's own DKIM, and charge at most $1.
 
 ### 7.2 Stage 1: The Sender Side
 
@@ -339,7 +339,7 @@ They already send fake bounces, and small-payment lures work: the FBI logged mor
 - **A receiver never emails a payment request.** The challenge exists only in the SMTP reply to the sender's own mail server. Any email claiming to be an ECONFRI bill is fake.
 - **Recipients never pay.** "A message for you is held pending a fee" is always fraud.
 - **Challenges go only to authenticated senders.** The receiver needs SPF and the sending domain's own DKIM signature. SPF alone can pass for anyone on shared infrastructure, so this stops a forged return address from receiving a real payment request. The same rule stops spoofers from dragging a domain's reputation down.
-- **Payment moves into your own email provider.** In the early days, the bounce carries a link on the domain you wrote to, and you can pay there from your own wallet. The page never asks for a card number. Once your provider supports ECONFRI, it matches the bounce to a message you actually sent and shows the request in its own interface; from then on, a page asking you to pay for that provider's mail is fake. Backscatter and forged notices never match a sent message, so a supporting provider never shows them as payable.
+- **Payment moves into your own email provider.** In the early days, the bounce carries a link on the domain you wrote to, and you can pay there from your own wallet by x402. ECONFRI never takes cards, so a page asking for a card number is always fake. Once your provider supports ECONFRI, it matches the bounce to a message you actually sent and shows the request in its own interface; from then on, a page asking you to pay for that provider's mail is fake. Backscatter and forged notices never match a sent message, so a supporting provider never shows them as payable.
 - **There is a hard ceiling of $1.** A request for more is fake by definition.
 - **A paying agent recomputes the token** from the message in its own queue. It pays only for mail it actually sent, never for a request that arrived as an email.
 
