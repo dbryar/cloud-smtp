@@ -24,7 +24,7 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟢 Low | ✅ Built | Lookups, greylist, rate limits, Spamhaus (cached), trust + phishing + rules, verdict, delivery, feedback consumer, shadow mode per domain |
 | [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟢 Low | ✅ Built | One trust score drives the gate; complaints capped at 25 and counted once per recipient. Reputation, identity (PSL), trust, rules (`header_contains` evaluated), phishing, `gate::decide` |
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
-| [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks, then phase 9 (release recovery, tests R1–R6). H4, H6, H7 passed; H3 1 of 5; H5 testnet done; H1/H2 shadow period on nexustech until 2026-12-20 |
+| [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks, then phase 9 (release recovery, tests R1–R6). H4, H6 (re-run), H7 passed; H3 1 of 5; H5 testnet done; H1/H2 shadow period on nexustech until 2026-12-20 |
 | [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ✅ Built | x402 v2 on Base Sepolia via x402.org; Token DO; release by send_email. H4 passed (released 5.5 s after payment). Failed releases: see release-recovery |
 | [release-recovery](concepts/release-recovery/README.md) | 9 | 🔧 Plumbing | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ Design only | New in Round 5. Every paid message ends delivered or refunded to the payer, never both: settlement journal and on-chain reconciler, DLQ, a refund window (72 h) with risk-evaluated limits, deterministic refund nonces. Conflicts C1–C6 resolved this round. Gates production mainnet use |
 
@@ -81,6 +81,7 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. ~~Which domains go first in shadow mode?~~ nexustech.com.au (2026-12-06).
 
 ## Recent Decisions
+- 2026-12-07: **H6 re-run passed** on the fixed code: signed payment, paid copy released and delivered, resend dropped without touching the copy. Wrangler configs now come from committed templates and GitHub secrets ([DEPLOY.md](../../DEPLOY.md)).
 - 2026-12-07 (Round 7): **Round 6 findings resolved.**
   - **Fixed in code** (deployed):
     - **R6-02:** a resend no longer deletes a paid held copy; release needs a marker to treat a missing copy as done. This lost one paid message in H6, so H6 is corrected and needs a re-run.
