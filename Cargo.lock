@@ -114,9 +114,11 @@ name = "edge-mail-filter"
 version = "0.1.0"
 dependencies = [
  "edge-mail-core",
+ "hex",
  "mail-parser",
  "serde",
  "serde_json",
+ "sha2",
  "worker",
 ]
 

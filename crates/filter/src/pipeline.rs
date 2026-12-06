@@ -1,0 +1,553 @@
+//! The filter pipeline for one message: look up, decide, then act (or, for a domain in
+//! shadow mode, deliver anyway and record what would have happened).
+//! Design: `docs/design/concepts/filter-pipeline/README.md`.
+
+use crate::deliver::{self, VerdictHeaders};
+use crate::store::{self, Directory};
+use crate::{challenge, spamhaus};
+use edge_mail_core::auth::{self, AuthResults};
+use edge_mail_core::config::{self, Config};
+use edge_mail_core::feedback::{self, Event};
+use edge_mail_core::greylist::{self, Check};
+use edge_mail_core::identity::Identity;
+use edge_mail_core::phishing::{self, Finding};
+use edge_mail_core::rules::{self, Action};
+use edge_mail_core::trust::{self, TrustScore, UserOverride};
+use edge_mail_core::verdict::{self, RuleHit, Verdict, Via};
+use edge_mail_core::{gate, lists};
+use mail_parser::MessageParser;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use worker::{Date, Env, ForwardableEmailMessage, Result};
+
+/// The one reject text, for unknown recipients, rule blocks and low scores alike, so a
+/// reject reveals neither which mailboxes exist nor how a sender scored.
+const GENERIC_REJECT: &str = "message refused by recipient policy";
+/// Bodies larger than this are scored on headers only, to stay inside the CPU limit.
+const MAX_BODY_PARSE: usize = 1 << 20;
+/// Links checked per message.
+const MAX_LINKS: usize = 50;
+
+pub async fn load_config(env: &Env) -> Config {
+    let json = match env.kv("CONFIG") {
+        Ok(kv) => kv.get(config::KEY).text().await.unwrap_or_else(|e| {
+            worker::console_error!("config read failed, using defaults: {e}");
+            None
+        }),
+        Err(e) => {
+            worker::console_error!("no CONFIG binding, using defaults: {e}");
+            None
+        }
+    };
+    Config::from_json(json.as_deref()).unwrap_or_else(|e| {
+        worker::console_error!("{} is invalid, using defaults: {e}", config::KEY);
+        Config::default()
+    })
+}
+
+fn now_secs() -> u64 {
+    Date::now().as_millis() / 1000
+}
+
+#[derive(Serialize)]
+struct Analysis {
+    verdict: Verdict,
+    identity: Identity,
+    auth: Option<AuthResults>,
+    dmarc_pass: bool,
+    message_id: String,
+    token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_override: Option<UserOverride>,
+    known: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    greylist: Option<Check>,
+    rate_limited: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    spamhaus: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trust: Option<TrustScore>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    phishing: Vec<Finding>,
+    /// The gate score: trust after phishing penalties.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    score: Option<f64>,
+}
+
+pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> {
+    let now = now_secs();
+    let cfg = load_config(env).await;
+    let from = message.from().trim().to_ascii_lowercase();
+    let to = message.to().trim().to_ascii_lowercase();
+    let dir = store::directory(env, &to).await?;
+    let Some(domain) = dir.domain.clone() else {
+        log(
+            "unknown_domain",
+            &serde_json::json!({ "from": from, "to": to }),
+        );
+        message.set_reject(GENERIC_REJECT);
+        return Ok(());
+    };
+    let raw = message.raw_bytes().await?;
+    let shadow = domain.shadow();
+
+    let a = match analyse(env, &cfg, &dir, &from, &to, &raw, now).await {
+        Ok(a) => a,
+        Err(e) if shadow => {
+            // Shadow mode must never lose mail: deliver unscored.
+            worker::console_error!("shadow: analysis failed for {to}, delivering: {e}");
+            let headers = vec![("X-Edge-Mail-Shadow", format!("error; {e}"))];
+            deliver::deliver(
+                message,
+                env,
+                &domain,
+                &dir.resolved,
+                &raw,
+                &headers,
+                &serde_json::json!({ "error": e.to_string() }),
+            )
+            .await?;
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+
+    let summary = serde_json::to_value(&a)?;
+    let outcome = if shadow {
+        let mut headers = verdict_headers(&a);
+        headers.push(("X-Edge-Mail-Shadow", label(&a.verdict)));
+        let done = deliver::deliver(
+            message,
+            env,
+            &domain,
+            &dir.resolved,
+            &raw,
+            &headers,
+            &summary,
+        )
+        .await?;
+        log(
+            "shadow",
+            &serde_json::json!({ "from": from, "to": to, "analysis": summary, "done": done }),
+        );
+        a.verdict.outcome()
+    } else {
+        let done = act(
+            message, env, &cfg, &domain, &dir, &a, &from, &to, &raw, now, &summary,
+        )
+        .await;
+        log(
+            "enforce",
+            &serde_json::json!({
+                "from": from, "to": to, "analysis": summary,
+                "done": done.as_ref().map_or_else(|e| format!("error: {e}"), Clone::clone),
+            }),
+        );
+        done?;
+        a.verdict.outcome()
+    };
+
+    if let Some(outcome) = outcome {
+        let source = if shadow { "shadow" } else { "pipeline" };
+        let ev = Event::new(&a.message_id, &to, outcome, source, &a.identity, now);
+        if let Err(e) = send_feedback(env, &ev).await {
+            worker::console_error!("feedback send failed: {e}");
+        }
+    }
+    Ok(())
+}
+
+async fn send_feedback(env: &Env, ev: &Event) -> Result<()> {
+    env.queue("FEEDBACK_QUEUE")?.send(ev).await
+}
+
+/// Carries out an enforced verdict. `Err` means throw: the sender gets a 4xx and retries.
+#[allow(clippy::too_many_arguments)]
+async fn act(
+    message: &ForwardableEmailMessage,
+    env: &Env,
+    cfg: &Config,
+    domain: &store::Domain,
+    dir: &Directory,
+    a: &Analysis,
+    from: &str,
+    to: &str,
+    raw: &[u8],
+    now: u64,
+    summary: &serde_json::Value,
+) -> Result<String> {
+    let tempfail = |why: &str| Err(worker::Error::RustError(format!("edge-mail: {why}")));
+    match &a.verdict {
+        Verdict::Reject { .. } => {
+            message.set_reject(GENERIC_REJECT);
+            Ok("rejected".into())
+        }
+        Verdict::Defer { why } => tempfail(&format!("deferred ({})", name(why))),
+        Verdict::Challenge { .. } if a.token.is_empty() => {
+            message.set_reject(GENERIC_REJECT);
+            Ok("rejected (no token)".into())
+        }
+        Verdict::Challenge { price_musd, via } => {
+            let rcpt_domain = to.rsplit_once('@').map_or("", |(_, d)| d);
+            let link = challenge::pay_link(env, rcpt_domain, &a.token);
+            if *via == Via::DeferAndReply {
+                match reply_once(message, env, cfg, a, to, from, *price_musd, &link).await {
+                    Ok(note) => return tempfail(&format!("402 challenge ({note})")),
+                    // No reply possible (no Message-ID, or reply() refused): fall back to C.
+                    Err(e) => worker::console_error!("reply failed, rejecting instead: {e}"),
+                }
+            }
+            let expires = now + cfg.hold_ttl_secs();
+            let key = challenge::hold(env, raw, &a.token, from, to, *price_musd, expires).await?;
+            message.set_reject(&challenge::reason(*price_musd, &a.token, &link));
+            Ok(format!("402 rejected, held {key}"))
+        }
+        Verdict::Deliver { .. } => {
+            deliver::deliver(
+                message,
+                env,
+                domain,
+                &dir.resolved,
+                raw,
+                &verdict_headers(a),
+                summary,
+            )
+            .await
+        }
+    }
+}
+
+/// Sends the option D reply the first time a token is challenged; later retries only
+/// throw. The marker lives as long as a held copy would.
+#[allow(clippy::too_many_arguments)]
+async fn reply_once(
+    message: &ForwardableEmailMessage,
+    env: &Env,
+    cfg: &Config,
+    a: &Analysis,
+    to: &str,
+    from: &str,
+    price: gate::MicroUsd,
+    link: &str,
+) -> Result<String> {
+    let kv = env.kv("CACHE")?;
+    let marker = format!("ch:v1:{}", a.token);
+    if kv.get(&marker).text().await?.is_some() {
+        return Ok("reply already sent".into());
+    }
+    if a.message_id.starts_with("noid:") {
+        return Err(worker::Error::RustError("no Message-ID to reply to".into()));
+    }
+    challenge::send_reply(message, to, from, &a.message_id, price, &a.token, link).await?;
+    kv.put(&marker, now_secs().to_string())?
+        .expiration_ttl(cfg.hold_ttl_secs().max(60))
+        .execute()
+        .await?;
+    Ok("reply sent".into())
+}
+
+async fn analyse(
+    env: &Env,
+    cfg: &Config,
+    dir: &Directory,
+    from: &str,
+    to: &str,
+    raw: &[u8],
+    now: u64,
+) -> Result<Analysis> {
+    let parser = MessageParser::default();
+    let parsed = if raw.len() <= MAX_BODY_PARSE {
+        parser.parse(raw)
+    } else {
+        parser.parse_headers(raw)
+    };
+    let ar: Vec<String> = parsed
+        .as_ref()
+        .map(|m| {
+            m.headers()
+                .all("Authentication-Results")
+                .map(|h| String::from_utf8_lossy(h.raw_value()).into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let auth = auth::parse_trusted(&ar);
+    let identity = Identity::from_message(from, auth.as_ref());
+    let dmarc_pass = auth.as_ref().and_then(|a| a.dmarc.as_deref()) == Some("pass");
+    let remote_ip = auth.as_ref().and_then(|a| a.remote_ip.clone());
+    let message_id = parsed
+        .as_ref()
+        .and_then(|m| m.message_id())
+        .map(|id| format!("<{id}>"))
+        .unwrap_or_else(|| {
+            let mut h = Sha256::new();
+            h.update(raw);
+            format!("noid:{}", hex::encode(h.finalize()))
+        });
+    let token_mta = identity
+        .mta_domain
+        .clone()
+        .or_else(|| identity.sender_domain.clone())
+        .unwrap_or_default();
+    let token = gate::token_hash(&token_mta, from, to).unwrap_or_default();
+
+    let rate_limited = limited(
+        env,
+        "IP_LIMITER",
+        remote_ip.as_deref().and_then(greylist::network),
+    )
+    .await
+        || limited(env, "SENDER_LIMITER", Some(from.to_string())).await;
+
+    let rep = store::reputation(env, &identity, to).await?;
+    let user_override = lists::override_for(&dir.lists, to, from);
+    let known = rep.sender.is_some()
+        || rep.domain.is_some()
+        || rep.composite.is_some()
+        || user_override == Some(UserOverride::Allowed);
+    let greylist = if cfg.greylist.enabled && !known && dir.known {
+        greylist_step(
+            env,
+            cfg,
+            &identity,
+            dmarc_pass,
+            remote_ip.as_deref(),
+            to,
+            now,
+        )
+        .await
+    } else {
+        None
+    };
+    let mut a = Analysis {
+        verdict: Verdict::Deliver { rule: None },
+        identity,
+        auth,
+        dmarc_pass,
+        message_id,
+        token,
+        user_override,
+        known,
+        greylist,
+        rate_limited,
+        spamhaus: Vec::new(),
+        trust: None,
+        phishing: Vec::new(),
+        score: None,
+    };
+    if let Some(v) = verdict::early(dir.known, rate_limited, greylist) {
+        a.verdict = v;
+        return Ok(a);
+    }
+
+    let mut ip_codes = Vec::new();
+    let mut dbl_codes = Vec::new();
+    if cfg.spamhaus {
+        if let Some(ip) = remote_ip.as_deref() {
+            let q = format!("ZEN/{}", ip.trim_matches('"'));
+            let (codes, note) = spamhaus::lookup(env, &q, cfg.spamhaus_cache_secs).await;
+            a.spamhaus.push(format!("{q} {codes:?} {note}"));
+            ip_codes = codes;
+        }
+        if let Some(d) = a.identity.sender_domain.as_deref() {
+            let q = format!("DBL/{d}");
+            let (codes, note) = spamhaus::lookup(env, &q, cfg.spamhaus_cache_secs).await;
+            a.spamhaus.push(format!("{q} {codes:?} {note}"));
+            dbl_codes = codes;
+        }
+    }
+
+    let eff = |s: Option<feedback::Stored>| s.map(|s| feedback::effective(s, now, &cfg.dynamics));
+    let trust_score = trust::score(
+        &trust::TrustInputs {
+            user_override,
+            ip_score: eff(rep.ip),
+            ip_listing: if rep.ip_blocked {
+                trust::IpListing::Drop
+            } else {
+                trust::IpListing::from_codes(&ip_codes)
+            },
+            composite_score: eff(rep.composite),
+            domain_score: eff(rep.domain),
+            domain_listing: trust::DomainListing::from_codes(&dbl_codes),
+            sender_score: eff(rep.sender),
+            auth: a.auth.as_ref(),
+        },
+        &cfg.trust,
+    );
+
+    let from_header = parsed
+        .as_ref()
+        .and_then(|m| m.from())
+        .and_then(|l| l.first());
+    let from_address = from_header.and_then(|f| f.address()).unwrap_or(from);
+    let reply_to = parsed
+        .as_ref()
+        .and_then(|m| m.reply_to())
+        .and_then(|l| l.first())
+        .and_then(|r| r.address());
+    let links = parsed
+        .as_ref()
+        .and_then(|m| m.body_html(0))
+        .map(|h| phishing::links_from_html(&h, MAX_LINKS))
+        .unwrap_or_default();
+    let attachment_names: Vec<String> = parsed
+        .as_ref()
+        .map(|m| {
+            m.attachments()
+                .filter_map(|p| p.attachment_name().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let rcpt_domain = to.rsplit_once('@').map_or("", |(_, d)| d);
+    let protected: Vec<&str> = std::iter::once(rcpt_domain)
+        .chain(cfg.protected_brands.iter().map(String::as_str))
+        .collect();
+    let findings = phishing::check(
+        &phishing::Message {
+            from_display: from_header.and_then(|f| f.name()).unwrap_or_default(),
+            from_address,
+            reply_to,
+            unknown_sender: rep.sender.is_none() && rep.composite.is_none(),
+            dmarc: a.auth.as_ref().and_then(|x| x.dmarc.as_deref()),
+            dmarc_policy: a.auth.as_ref().and_then(|x| x.dmarc_policy.as_deref()),
+            links: &links,
+            attachment_names: &attachment_names,
+        },
+        &protected,
+        &cfg.phishing,
+    );
+    let score = phishing::apply(trust_score.score, &findings);
+
+    let headers: Vec<(String, String)> = parsed
+        .as_ref()
+        .map(|m| {
+            m.headers()
+                .iter()
+                .map(|h| {
+                    let v = String::from_utf8_lossy(h.raw_value());
+                    (
+                        h.raw_name().to_string(),
+                        v.split_whitespace().collect::<Vec<_>>().join(" "),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let from_domain = from_address.rsplit_once('@').map_or("", |(_, d)| d);
+    let rule = rules::evaluate(
+        &rep.rules,
+        to,
+        &rules::Message {
+            from_address,
+            from_domain,
+            subject: parsed
+                .as_ref()
+                .and_then(|m| m.subject())
+                .unwrap_or_default(),
+            headers: &headers,
+            trust_score: score,
+        },
+    );
+    a.verdict = verdict::decide(&verdict::Inputs {
+        score,
+        rule,
+        paid: false, // the Token Durable Object answers this in phase 5
+        dmarc_pass,
+        challenge: cfg.challenge,
+        cost: &cfg.cost,
+    });
+    a.trust = Some(trust_score);
+    a.phishing = findings;
+    a.score = Some(score);
+    Ok(a)
+}
+
+/// Whether a rate limiter refuses `key`. A missing key or a limiter error lets mail
+/// through.
+async fn limited(env: &Env, binding: &str, key: Option<String>) -> bool {
+    let Some(key) = key else { return false };
+    match env.rate_limiter(binding) {
+        Ok(l) => l.limit(key).await.map(|o| !o.success).unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// One greylist attempt. A KV failure skips the greylist rather than holding mail up.
+async fn greylist_step(
+    env: &Env,
+    cfg: &Config,
+    id: &Identity,
+    dmarc_pass: bool,
+    remote_ip: Option<&str>,
+    rcpt: &str,
+    now: u64,
+) -> Option<Check> {
+    let key = greylist::key(id, dmarc_pass, remote_ip, rcpt)?;
+    let kv = env.kv("CACHE").ok()?;
+    let entry = match kv.get(&key).json::<greylist::Entry>().await {
+        Ok(e) => e,
+        Err(e) => {
+            worker::console_error!("greylist read failed, skipping: {e}");
+            return None;
+        }
+    };
+    let step = greylist::step(entry, now, &cfg.greylist);
+    if let Some((entry, ttl)) = step.store {
+        let put = async {
+            kv.put(&key, entry)?
+                .expiration_ttl(ttl.max(60))
+                .execute()
+                .await
+        };
+        if let Err(e) = put.await {
+            worker::console_error!("greylist write failed: {e}");
+        }
+    }
+    Some(step.check)
+}
+
+fn verdict_headers(a: &Analysis) -> VerdictHeaders {
+    let mut h = vec![("X-Edge-Mail-Verdict", label(&a.verdict))];
+    if let Some(score) = a.score {
+        h.push(("X-Edge-Mail-Score", format!("{score:.1}")));
+    }
+    if let Verdict::Deliver {
+        rule: Some(RuleHit { id, action, params }),
+    } = &a.verdict
+    {
+        h.push(("X-Edge-Mail-Rule", format!("{}; id={id}", name(action))));
+        if let Some(tag) = params.as_ref().and_then(|p| p["tag"].as_str()) {
+            h.push(("X-Edge-Mail-Tag", tag.to_string()));
+        }
+        if *action == Action::Quarantine {
+            h.push(("X-Edge-Mail-Quarantine", "yes".into()));
+        }
+    }
+    h
+}
+
+/// The serde (`snake_case`) name of a unit enum value.
+fn name<T: Serialize>(x: &T) -> String {
+    serde_json::to_value(x)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// A short, header-safe description of a verdict.
+fn label(v: &Verdict) -> String {
+    match v {
+        Verdict::Reject { why } => format!("reject; why={}", name(why)),
+        Verdict::Defer { why } => format!("defer; why={}", name(why)),
+        Verdict::Challenge { price_musd, via } => format!(
+            "challenge; price={} USD; via={}",
+            challenge::price_str(*price_musd),
+            name(via)
+        ),
+        Verdict::Deliver { .. } => "deliver".into(),
+    }
+}
+
+fn log(kind: &str, v: &serde_json::Value) {
+    worker::console_log!("{kind}: {v}");
+}

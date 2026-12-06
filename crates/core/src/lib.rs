@@ -5,9 +5,14 @@
 //! Design: `docs/design/concepts/scoring-core/README.md`.
 
 pub mod auth;
+pub mod config;
+pub mod feedback;
 pub mod gate;
+pub mod greylist;
 pub mod identity;
+pub mod lists;
 pub mod phishing;
 pub mod reputation;
 pub mod rules;
 pub mod trust;
+pub mod verdict;
