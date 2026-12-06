@@ -718,7 +718,7 @@ A.2.  Low-Reputation Sender (Challenged)
       C: QUIT
       S: 221 2.0.0 Bye
 
-      [Human visits URL, pays $0.47, token marked as paid]
+      [Human visits URL, pays $0.000631 (score 40), token marked as paid]
 
       S: 220 mx.example.com ESMTP cloud-smtp
       C: EHLO mail.spammer.net
@@ -761,22 +761,29 @@ Appendix B.  Cost Function Reference
 
    The recommended function is:
 
-      cost = baseCost * exp(exponent * (1 - score / threshold))
+      cost = max(minUnit, baseCost * exp(exponent * (1 - score / threshold)))
 
    Where:
-      baseCost  = 0.01  (USD)
-      exponent  = 4.0
+      baseCost  = 0.0001  (USD)
+      exponent  = 9.21    (ln 10000; cost at score 0 = 10000 * baseCost)
       threshold = 50
+      minUnit   = 0.000001  (USD; amounts are rounded up to this unit)
       score     = sender's current reputation score
 
    This produces:
 
-      Score 45:  $0.01
-      Score 40:  $0.07
-      Score 30:  $3.32
-      Score 20:  $163.79
-      Score 10:  $8,103.08
-      Score  5:  $57,069.36
+      Score 49:  $0.000121
+      Score 45:  $0.000252
+      Score 40:  $0.000631
+      Score 30:  $0.003981
+      Score 20:  $0.025114
+      Score 10:  $0.158447
+      Score  5:  $0.397986
+      Score  0:  $0.999660
+
+   Amounts MUST NOT be rounded down to a currency unit larger than
+   the minimum unit; rounding to whole cents, for example, would
+   make the gate free for scores near the threshold.
 
    The convex shape ensures that minor reputation infractions
    incur nominal cost while persistent abuse becomes rapidly

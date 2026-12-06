@@ -68,19 +68,26 @@ This eliminates the first-contact problem entirely. Everyone gets a chance. What
 Cost applies **only when reputation < 50**. Above 50, cost is always zero.
 
 ```
-cost = baseCost * exp(exponent * (1 - score/50))   where score < 50
-cost = 0                                             where score >= 50
+price = max(1 µUSD, B * exp(k * (1 - score/T)))   where score < T
+price = 0                                          where score >= T
+
+B = 100 µUSD ($0.0001)   base price at the threshold
+k = 9.21 (ln 10 000)     so the price at score 0 is 10 000 × B
+T = 50                   gate threshold
 ```
 
-Cost increases **convex/exponentially** as reputation drops below the threshold:
+Prices are held as whole micro-USD and never rounded to cents, so the gate is never free below the threshold. Cost increases **convex/exponentially** as reputation drops below the threshold:
 
 | Reputation | Cost per Message | Context |
 |------------|-----------------|---------|
 | 50 | $0.00 | Neutral / first contact (free) |
-| 45 | ~$0.01 | Minor infraction |
-| 30 | ~$1.00 | Repeated bad behavior |
-| 10 | ~$500 | Persistent abuse |
-| 5 | ~$10,000 | Confirmed bad actor (reject floor) |
+| 45 | $0.00025 | Minor infraction |
+| 30 | $0.0040 | Repeated bad behavior |
+| 10 | $0.16 | Persistent abuse |
+| 5 | $0.40 | Confirmed bad actor (reject floor) |
+| 0 | $1.00 | Curve maximum (never offered: below the floor) |
+
+The amount is deliberately small at the top. The barrier is the willingness to stop, pay and retry, which a legitimate sender does once and a bulk sender cannot do at scale. The cost to a spammer comes from the score falling fast (section 5) and from paying per recipient.
 
 Key properties:
 
@@ -213,7 +220,7 @@ The gate uses 450 (temporary) responses, never 550 (permanent). Both valid and i
 
 This system effectively removes:
 
-- **Botnet spray spam** -- one free shot per identity, then gated. At 162 billion spam messages/day, even $0.01/message costs $1.62 billion/day.
+- **Botnet spray spam** -- one free shot per identity, then gated. At 162 billion spam messages/day, even the cheapest gated price ($0.00025 at score 45) costs $40 million/day, and a single complaint moves an identity below the reject floor, where no price is offered.
 - **Random IP probing** -- free first contact is wasted on probe, reputation drops.
 - **Disposable VPS campaigns** -- new identity = free first shot, but only one.
 - **Low-effort phishing** -- first email filtered -> gated on second attempt.
@@ -237,11 +244,11 @@ Legitimate cold outreach works fine. A B2B sales representative sending personal
 - Starts at neutral reputation (50) -- first emails are free
 - Messages are read and replied to -> reputation climbs above 50
 - Even if some recipients don't engage, the overall trajectory is positive
-- At 0.22% conversion rate (industry average), the cost per closed deal at $0.01/email is $4.64 -- trivial against deal value
+- Even if their score slips to 30, the cost per closed deal at $0.004/email and a 0.22% conversion rate (industry average) is about $1.81 -- trivial against deal value
 
 The system correctly identifies this as non-spam behavior: targeted, low-volume, with genuine engagement signals.
 
-Only actors who are highly targeted, have meaningful ROI, and maintain consistent identity remain. At high enough cost (>$10,000 per connection), only nation-state or extremely high-value attacks persist. At that point, SMTP-layer defense is no longer the limiting factor.
+Only actors who are highly targeted, have meaningful ROI, and maintain consistent identity remain. Near the reject floor ($0.40 per message, about $400,000 per million recipients), only highly targeted or extremely high-value attacks persist. At that point, SMTP-layer defense is no longer the limiting factor.
 
 ---
 
