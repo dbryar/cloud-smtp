@@ -8,7 +8,7 @@
 The pay Worker is a fetch Worker that answers HTTP 402 in the x402 style. It runs payment adapters behind a trait (mock first) and owns the `Token` Durable Object, so paying and consuming a token is one atomic step. No Go route compatibility is required.
 
 > **Round 3 (2026-12-06), from the [abuse model](../challenge-flow/abuse-model.md) and the owner:** two payment paths, chosen per token by its MTA domain.
-> - **Direct (transitional):** the link in the bounce opens a page where a person can pay, as in the phase 1–2 tests. Draft 6.2.2: served from the recipient domain; it shows the recipient, the time received, the price and the expiry so the sender recognizes their own message; capped at $1; it hands off to a wallet or a recognized processor rather than taking card details itself.
+> - **Direct (transitional):** the link in the bounce opens a page where a person can pay, as in the phase 1–2 tests. Draft 6.2.2: served from the recipient domain; it shows the recipient, the time received, the price and the expiry so the sender recognizes their own message; capped at $1; **it never collects card numbers or credentials**, and payment is a hand-off to the person's own wallet (x402, USDC on Base).
 > - **Sending service (end state):** if the token's MTA domain publishes an ECONFRI payment key (`_econfri`, RFC 9421 HTTP Message Signatures), direct payment is refused. `POST /t/{token}/pay` must be signed with that key, and a browser only gets an explanation. The sending service matches the bounce to mail it sent before showing its user anything (draft 6.2.1).
 > - Direct payment retires provider by provider as each one publishes its key.
 

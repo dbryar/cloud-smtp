@@ -106,27 +106,40 @@ In scenario C, the toll domain's bounces reach your users in the same numbers as
   - 11.8: summarises the model.
 - **Transition (owner, Round 3): keep the payable link in the bounce for the early days.** "A legitimate user will, in the early days, possibly see a 'you need to pay' and a URL … they may go and use that URL to get their email through. In a future where ECONFRI is mainstream, the sending server must support the NDR and match it against a legitimate sent email before presenting a payment message to the user."
   - The switch is **per sending service**. A token is payable directly from the link until its MTA domain publishes an ECONFRI payment key. From then on, only that service can pay (signed), after matching the bounce to mail it sent and getting its user's confirmation.
-  - The direct page shows enough for the sender to recognize their own message, and it hands off to a wallet or a recognized processor rather than taking card details.
+  - The direct page shows enough for the sender to recognize their own message, and it never collects card numbers or credentials: payment is a hand-off to the person's own wallet (see Deployment path).
   - Draft 6.2.1 and 6.2.2; pay-worker phase 5.
 
-## The transition
+## Deployment path (a plan, not a forecast)
 
-How much the direct-payment period costs depends on two things: how normal paying from a bounce link has become, which grows with *receiver* adoption, and the share of senders whose provider has switched to matched payment (*provider* adoption). Median excess card captures per 1,000,000 attack messages (`model/results.md`):
+Adoption can't be modelled, so the transition can't be judged by forecasting how fast receivers and sending services adopt. What the model *does* show is the mechanism. The extra harm comes from two things, whatever the adoption speed:
 
-| Habit normal \ provider adoption | 0% | 25% | 50% | 75% | 90% | 100% |
-|---|---|---|---|---|---|---|
-| 5% (early days) | 5,338 | 6,561 | 7,728 | 8,906 | 9,638 | 10,128 |
-| 25% | 32,831 | 27,279 | 21,701 | 15,871 | 12,383 | 10,128 |
-| 50% | 79,002 | 61,980 | 44,925 | 27,685 | 17,082 | 10,128 |
-| 75% | 138,076 | 106,367 | 74,509 | 42,608 | 23,166 | 10,128 |
-| 100% | 210,079 | 160,233 | 110,448 | 60,548 | 30,616 | 10,128 |
+1. **A genuine flow that teaches people to enter payment details on a page they reached from a bounce.** That is what makes a toll domain's page (B, C) or a forged notice (A) convert like a checkout.
+2. **Bounces that nobody checks against sent mail.** Backscatter and forged notices look as payable as real ones.
 
-- **Early days are fine.** While pay links in bounces are rare, a toll domain has no habit to exploit. The excess (about 5,000) is about what remains in the provider-only end state (about 10,000; that figure assumes a fixed residual habit, so the two aren't directly comparable).
-- **The danger is receivers outpacing providers** (bottom left): people learn to pay from bounce links while their providers don't yet match bounces to sent mail.
-- **Keeping to the diagonal:** the per-provider switch moves a large provider's whole user base at once. The draft tells sending services to switch as soon as challenges show up in their users' bounces (11.8). Measuring adoption on both sides is part of the open spike.
+So the path is built to make both impossible at every stage, rather than hoping adoption runs in the right order.
+
+```mermaid
+flowchart LR
+    S0[Stage 0: pilots<br/>direct payment by wallet hand-off only<br/>receiver rules on] --> S1[Stage 1: sender side built<br/>key, matching, own-UI payment<br/>in at least one open MTA or provider]
+    S1 --> S2[Stage 2: wider receiver deployment<br/>each sending service switches<br/>when it publishes its key]
+    S2 --> S3[Stage 3: standards track<br/>direct payment removed]
+```
+
+- **Stage 0, pilots (now).** Receivers like cloud-smtp put the payable link in the bounce, as in the phase 1–2 tests. All receiver-side rules apply: SPF plus aligned DKIM before a 402, DKIM before domain reputation, the $1 ceiling, the link on the recipient's domain. **The direct-payment page never collects card numbers or account credentials.** It hands off to the person's own wallet (x402, USDC on Base, the first rail), which shows the payee and amount and applies its own limits. A genuine ECONFRI flow therefore *never* asks anyone to type a card number into a page, at any stage, so every page that does is fake. This removes mechanism 1 for card harvesting during the transition, not just after it.
+- **Stage 1, sender side before wide receiver rollout.** Build and publish the sending-service side (payment key, matching each bounce to sent mail, payment in the service's own interface) in at least one open-source MTA or mail provider. Do this *before* promoting ECONFRI for wide receiver deployment. Receivers alone shouldn't be pushed ahead of any sender-side support.
+- **Stage 2, wider deployment.** Each sending service switches its users to matched payment when it publishes its key (draft 6.2.1). This is a per-service switch, not a global date.
+- **Stage 3, standards track.** Direct payment (draft 6.2.2) belongs to the Experimental draft only. The draft says a later revision is expected to remove it.
+
+**Tripwires.** These are signals to watch, not forecasts. Each one should speed up the move to Stage 3:
+- ECONFRI-themed lures reported in the wild (forged "pay to deliver" notices, fake pay pages). Response: reference implementations stop offering direct payment, and guidance goes out.
+- A receiving domain challenging authenticated first contacts at volume, which looks like a toll receiver. Response: providers suppress it, and operators report it.
+- Direct payments to a domain far beyond its normal inbound volume.
+
+**What people are told, at every stage:** ECONFRI never emails you a bill. You only ever pay for a message *you* sent, never more than $1, and only from your own wallet or your own mail provider. Never type a card number into a page you reached from an email.
 
 ## Limits
 
 - Most parameters are assumptions; only click and submit rates come from published benchmarks. Validating them needs measurement: how providers render a 402 in their bounces, how people react, and whether toll domains can be detected. That is the second half of the scale spike.
+- The model doesn't forecast adoption. Its tables assume the worst case for the direct-payment policies (paying from a bounce link is fully habitual). That bounds the risk the deployment path has to remove; it doesn't predict when it would arise.
 - The model treats scenarios independently and ignores attacker adaptation (for example, a toll domain that challenges only some senders to avoid detection under P4). Adaptation weakens P4 more than P3: P3 doesn't rely on detection.
 - Negative excess under P4 assumes providers would apply the same suppression to today's lures, which they could do with or without ECONFRI.

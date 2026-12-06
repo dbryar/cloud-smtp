@@ -75,9 +75,11 @@ def lerp(a, b, t):
 def scenarios(x, policy, norm=1.0):
     """Harm per scenario. Returns {scenario: (today, econfri)} for each metric.
 
-    `norm` (0..1) is how normal "pay from the link in your bounce" has become, which grows
-    with receiver adoption: 0 = nobody has seen one, 1 = everyone expects them. It scales
-    the direct-payment paths (P0, P1) between today's behaviour and the full habit.
+    `norm` (0..1) is how normal "pay from the link in your bounce" has become: 0 = nobody has
+    seen one, 1 = everyone expects them. It scales the direct-payment paths (P0, P1) between
+    today's behaviour and the full habit. The tables use 1 (the worst case). How fast the
+    habit forms depends on adoption, which can't be modelled, only planned for
+    (abuse-model.md, "Deployment path").
     """
     p = POLICIES.index(policy)
     uplift = 1 + x["uplift"] * norm if p < 2 else 1.0  # P2+: the genuine flow never asks for a card on a page
@@ -210,29 +212,6 @@ def main():
     for pol in POLICIES:
         m, lo, hi = summarize([poisoning(x, pol) for x in samples])
         print(f"| {pol} | {m:.1%} ({lo:.1%}–{hi:.1%}) |")
-    print()
-
-    print("### Transition: direct payment until the sender's provider supports ECONFRI\n")
-    print("Rows: how normal paying from a bounce link has become (grows with receiver adoption).")
-    print("Columns: share of senders whose provider has published ECONFRI support, so they pay")
-    print("only in its UI, matched to sent mail (P3 rules); the rest pay directly from the link")
-    print("(P1 receiver-side rules). Median excess card captures per 1,000,000 attack messages.\n")
-    shares = (0.0, 0.25, 0.5, 0.75, 0.9, 1.0)
-    print("| Habit normal \\ provider adoption | " + " | ".join(f"{v:.0%}" for v in shares) + " |")
-    print("|---|" + "---|" * len(shares))
-    for norm in (0.05, 0.25, 0.5, 0.75, 1.0):
-        cells = []
-        for share in shares:
-            tot = []
-            for x in samples:
-                direct, mediated = scenarios(x, "P1", norm), scenarios(x, "P3")
-                tot.append(sum(
-                    (1 - share) * (direct[k]["cards"][1] - direct[k]["cards"][0])
-                    + share * (mediated[k]["cards"][1] - mediated[k]["cards"][0])
-                    for k in direct
-                ))
-            cells.append(fmt(summarize(tot)[0]))
-        print(f"| {norm:.0%} | " + " | ".join(cells) + " |")
     print()
 
     print("### Card captures, all scenarios, excess over today\n")

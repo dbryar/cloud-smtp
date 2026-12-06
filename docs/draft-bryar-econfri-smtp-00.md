@@ -376,14 +376,17 @@ Table of Contents
       received, the price and the token's expiry, so that the
       person can recognize a message they actually sent;
    -  MUST NOT exceed ECONFRI-MAX-PRICE (Section 11.6);
-   -  SHOULD hand payment off to the person's own wallet or to a
-      recognized payment processor, rather than collecting card
-      details itself.
+   -  MUST NOT collect payment card numbers or account
+      credentials.  Payment is handed off to the person's own
+      wallet or payment account, which shows the payee and the
+      amount.  A genuine ECONFRI flow therefore never asks a
+      person to enter card details on a page, so any page that
+      does is not genuine.
 
    Direct payment ends for each sending service when it publishes
-   a payment key (Section 6.2.1), so it is retired service by
-   service as adoption grows.  Section 11.8 explains why it must
-   not outlast the transition.
+   a payment key (Section 6.2.1).  It is part of this Experimental
+   specification only, to let early deployments work; a later
+   revision is expected to remove it (Section 11.8).
 
    The specific payment mechanisms (cryptocurrency, card payment,
    ACH, Lightning Network, etc.) are out of scope for this
@@ -745,13 +748,26 @@ Table of Contents
    service's own interface (Sections 6.2.1 and 11.7) removes the
    advantage a toll receiver gains from genuine bounces.
 
-   Direct payment (Section 6.2.2) adds little risk while paying
-   from a bounce link is unusual.  The risk grows if receivers
-   adopt this extension faster than sending services do: people
-   learn to pay from bounce links, and a toll receiver's page
-   becomes the expected place to pay.  Sending services SHOULD
-   therefore publish a payment key and match challenges to sent
-   mail as soon as they see challenges in their users' bounces.
+   The study cannot predict adoption, so the deployment guidance
+   does not depend on it.  The added risk comes from a genuine
+   flow that teaches people to enter payment details on a page
+   reached from a bounce, and from bounces that no one checks
+   against sent mail.  Accordingly:
+
+   -  Direct payment never collects card details (Section 6.2.2),
+      at any stage.
+
+   -  The sending-service side (Section 6.2.1) SHOULD be
+      implemented and available before this extension is
+      promoted for wide receiver deployment.
+
+   -  Sending services SHOULD publish a payment key and match
+      challenges to sent mail as soon as challenges appear in
+      their users' bounces.
+
+   -  Implementations SHOULD stop offering direct payment if
+      forged ECONFRI payment requests are observed in use.
+
    Measured validation is future work.
 
 

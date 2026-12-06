@@ -286,17 +286,27 @@ Email Routing decides after DATA rather than at RCPT TO, so the reference implem
 
 ## 7. Deployment Path
 
-### 7.1 Phase 1: Single-Domain Deployment
+How fast domains and mail providers adopt ECONFRI can't be predicted, so the path is designed to be safe at any speed. It must not create yet another channel for fraud along the way (Section 8 and the abuse model in the repository).
 
-Any domain can deploy cloud-smtp today, behind Cloudflare Email Routing or as its own MX. No coordination with other domains is required. The domain immediately benefits from reputation-gated ingress control. This is the minimum viable deployment.
+### 7.1 Stage 0: Pilots
 
-### 7.2 Phase 2: Reputation Federation (Future)
+Any domain can deploy cloud-smtp today, behind Cloudflare Email Routing or as its own MX, with no coordination. Challenged senders see the 402 in their bounce with a link on the recipient's domain, and can pay from their own wallet. The page never asks for a card number, so a page that does is fake. Receivers issue a challenge only to senders authenticated by SPF and the domain's own DKIM, and charge at most $1.
 
-Domains that deploy cloud-smtp could optionally share reputation signals, creating a distributed reputation network without a centralized authority. A sender with good reputation at one domain could carry that reputation to others. The protocol for this is not yet specified but the data model supports it (composite scores keyed on MTA domain + sender domain).
+### 7.2 Stage 1: The Sender Side
 
-### 7.3 Phase 3: IETF Standardization
+Before ECONFRI is promoted for wide deployment, the sending side is built into at least one open-source MTA or mail provider. That side publishes a payment key, matches each bounce to a message it actually sent, and shows the request in its own interface. Receivers should not be pushed ahead of sender-side support.
 
-An Internet-Draft proposing an SMTP extension keyword (`ECONFRI`) for advertising economic ingress control capability accompanies this whitepaper. Standardization would enable MTA software to programmatically detect and interact with payment gates, rather than relying on human parsing of rejection text URLs.
+### 7.3 Stage 2: Wider Deployment
+
+Each mail provider switches its users to matched payment when it publishes its key. From then on, a pay page for that provider's mail is fake by definition. The switch happens provider by provider, not on a global date.
+
+### 7.4 Stage 3: Standardization
+
+An Internet-Draft proposing the `ECONFRI` SMTP extension accompanies this whitepaper. Direct payment from a bounce link belongs only to that Experimental draft, and a later revision removes it. Forged ECONFRI-style lures appearing in the wild would bring that forward.
+
+### 7.5 Reputation Federation (Future)
+
+Domains could optionally share reputation signals, creating a distributed reputation network without a central authority. The protocol for this is not yet specified, but the data model supports it (composite scores keyed on MTA domain + sender domain).
 
 ---
 
@@ -329,11 +339,11 @@ They already send fake bounces, and small-payment lures work: the FBI logged mor
 - **A receiver never emails a payment request.** The challenge exists only in the SMTP reply to the sender's own mail server. Any email claiming to be an ECONFRI bill is fake.
 - **Recipients never pay.** "A message for you is held pending a fee" is always fraud.
 - **Challenges go only to authenticated senders.** The receiver needs SPF and the sending domain's own DKIM signature. SPF alone can pass for anyone on shared infrastructure, so this stops a forged return address from receiving a real payment request. The same rule stops spoofers from dragging a domain's reputation down.
-- **Payment moves into your own email provider.** In the early days, the bounce carries a link on the domain you wrote to, and you can pay there. Once your provider supports ECONFRI, it matches the bounce to a message you actually sent and shows the request in its own interface; from then on, a page asking you to pay for that provider's mail is fake. Backscatter and forged notices never match a sent message, so a supporting provider never shows them as payable.
+- **Payment moves into your own email provider.** In the early days, the bounce carries a link on the domain you wrote to, and you can pay there from your own wallet. The page never asks for a card number. Once your provider supports ECONFRI, it matches the bounce to a message you actually sent and shows the request in its own interface; from then on, a page asking you to pay for that provider's mail is fake. Backscatter and forged notices never match a sent message, so a supporting provider never shows them as payable.
 - **There is a hard ceiling of $1.** A request for more is fake by definition.
 - **A paying agent recomputes the token** from the message in its own queue. It pays only for mail it actually sent, never for a request that arrived as an email.
 
-A harder case is a toll receiver: a domain, malicious or hijacked, that challenges everyone, so that real bounces from real providers carry its payment requests. We modelled it alongside forged notices, spoofed backscatter and reputation poisoning. If paying from a bounce link became everyone's habit while providers lagged, a toll domain could harvest around 200,000 cards per million messages, because paying there would be the expected step. In the early days, when such links are rare, the excess is about 5,000. Once providers match bounces to sent mail, it settles near 10,000, which comes from people clicking out of habit. The transition therefore has to move provider by provider, not receiver by receiver. With providers suppressing domains that challenge authenticated first contacts, it falls below today's level. The $1 ceiling and payers' spending limits bound what a toll domain can collect. Measured validation is ongoing.
+A harder case is a toll receiver: a domain, malicious or hijacked, that challenges everyone, so that real bounces from real providers carry its payment requests. We modelled it alongside forged notices, spoofed backscatter and reputation poisoning. If paying from a bounce link became a habit, a toll domain's page would be the expected place to pay, and it could harvest around 200,000 cards per million messages. Two rules remove that at every stage of adoption: the genuine flow never asks anyone to type a card number into a page (early on, you pay from your own wallet), and once your provider supports ECONFRI it shows only requests it has matched to mail you sent. With both in place, the excess over today's fraud falls to roughly 10,000, from people clicking out of habit. The $1 ceiling and payers' spending limits bound what a toll domain can collect. Measured validation is ongoing.
 
 ---
 
