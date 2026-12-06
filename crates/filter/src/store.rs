@@ -370,3 +370,55 @@ fn ev_keys(ev: &Event) -> Keys {
         ip: ev.ip_key.clone(),
     }
 }
+
+/// One `verdict_log` row: what the filter decided for a message, for labelling.
+pub struct VerdictRow<'a> {
+    pub message_id: &'a str,
+    pub recipient: &'a str,
+    pub mode: &'a str,
+    pub sender: &'a str,
+    pub header_from: Option<&'a str>,
+    pub subject: Option<&'a str>,
+    pub remote_ip: Option<&'a str>,
+    pub spf: Option<&'a str>,
+    pub dkim: Option<&'a str>,
+    pub dmarc: Option<&'a str>,
+    pub verdict: &'a str,
+    pub score: Option<f64>,
+    pub detail: &'a str,
+    pub at: u64,
+}
+
+/// Records a verdict. A retry of the same message (after a greylist defer, say) replaces
+/// the verdict and keeps the first-seen time and any label.
+pub async fn log_verdict(env: &Env, r: &VerdictRow<'_>) -> Result<()> {
+    let db = env.d1("REP_DB")?;
+    let opt = |v: Option<&str>| v.map_or(JsValue::NULL, s);
+    stmt(
+        &db,
+        "INSERT INTO verdict_log (message_id, recipient, mode, sender, header_from, subject, \
+         remote_ip, spf, dkim, dmarc, verdict, score, detail, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
+         ON CONFLICT (message_id, recipient) DO UPDATE SET mode = excluded.mode, \
+         verdict = excluded.verdict, score = excluded.score, detail = excluded.detail",
+        &[
+            s(r.message_id),
+            s(r.recipient),
+            s(r.mode),
+            s(r.sender),
+            opt(r.header_from),
+            opt(r.subject),
+            opt(r.remote_ip),
+            opt(r.spf),
+            opt(r.dkim),
+            opt(r.dmarc),
+            s(r.verdict),
+            r.score.map_or(JsValue::NULL, n),
+            s(r.detail),
+            n(r.at as f64),
+        ],
+    )?
+    .run()
+    .await?;
+    Ok(())
+}

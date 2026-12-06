@@ -24,7 +24,7 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | Lookups, greylist, rate limits, Spamhaus (cached), trust + phishing + rules, verdict, delivery, feedback consumer, shadow mode per domain |
 | [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | One trust score drives the gate; complaints capped at 25 and counted once per recipient. Reputation, identity (PSL), trust, rules (`header_contains` evaluated), phishing, `gate::decide` |
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
-| [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | Hypotheses H1–H9 with tests and pass marks; shadow period first (needs DNS go-ahead) |
+| [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks. H7 passed; H1/H2 shadow period running on nexustech until 2026-12-20; `verdict_log` + `scripts/verdicts.ts` for labelling |
 | [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | First rail proposed: x402, USDC on Base. Spike: facilitator minimums |
 
 Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 🔴 Exploring · ⚠️ Conflicting.
@@ -49,7 +49,7 @@ Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 
 ## Risk & Unknowns
 
 **High-risk items**:
-- **Live mail on the test zone** (🟠, Round 3). The spikes and shadow mode use `nexustech.com.au`, which is already on Cloudflare. Its MX reaches the legacy server today, and enabling Email Routing on the apex would repoint it. Email Routing refuses to onboard a zone with non-Cloudflare MX records, so it can't run beside live mail. **Phase 1 spikes therefore run on `opencall-api.com`** (on Cloudflare, no prior MX, no live mail). Email Routing was enabled there on 2026-12-04, with the catch-all set to `edge-mail-filter`. Moving nexustech's live mail is deferred to shadow mode.
+- **Live mail on the test zone** (🟠, Round 3). The spikes and shadow mode use `nexustech.com.au`, which is already on Cloudflare. Its MX reaches the legacy server today, and enabling Email Routing on the apex would repoint it. Email Routing refuses to onboard a zone with non-Cloudflare MX records, so it can't run beside live mail. **Phase 1 spikes therefore run on `opencall-api.com`** (on Cloudflare, no prior MX, no live mail). Email Routing was enabled there on 2026-12-04, with the catch-all set to `edge-mail-filter`. Moving nexustech's live mail is deferred to shadow mode. **Done 2026-12-06**: nexustech is on Email Routing in shadow mode.
 - **No 4xx from Email Routing** (📚 documented). Any "deny for retry" is a permanent 5xx, so the sending MTA will not retry by itself. This drives challenge-flow.
 - **workers-rs is Beta** (📚). `mail-parser` on wasm32 is not yet confirmed. Phase 0 CI's wasm32 build is the first check.
 - **Forward destinations must be verified addresses** (📚). This limits the forward option in delivery.
@@ -75,9 +75,10 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 
 ### Non-blocking
 3. What is the "MTA domain" in the token hash, given that Email Routing hides HELO and rDNS? Candidates: DKIM `d=`, SPF `smtp.mailfrom` domain, or the From domain.
-4. Which domains go first in shadow mode?
+4. ~~Which domains go first in shadow mode?~~ nexustech.com.au (2026-12-06).
 
 ## Recent Decisions
+- 2026-12-06 (Round 4): **nexustech.com.au moved to Email Routing in shadow mode** (owner go-ahead). Catch-all to `edge-mail-filter`, forwarding to the existing mailboxes; the shadow period (H1/H2) runs to 2026-12-20. Every verdict is logged to `verdict_log` for labelling. **H7 passed**: a domain spoofed through its own SPF gets no 402 and no domain reputation.
 - 2026-12-06 (Round 4): Validation plan written ([proposal-validation](concepts/proposal-validation/README.md)): nine hypotheses from the proposal's claims, ordered so the two-week shadow period starts first.
 - 2026-12-06 (Round 3): **Payment is x402 token exchange from supported wallets only. No cards or bank rails, no exceptions, at any stage** (owner: the "no wallet" problem is accepted). This is what makes "a page asking for a card is fake" hold from the first pilot. Draft 6.2 now specifies x402; card and bank payment is forbidden.
 - 2026-12-06 (Round 3): **Abuse model run.** Five scenarios (forged notices, toll receiver organic and with a spoof of your domain, honest-receiver backscatter, reputation poisoning) under five policies. Decisions: (1) **built**: a 402 needs SPF plus DKIM from the MAIL FROM organization, and reputation is attributed to a domain only with its DKIM; unsigned mail is keyed `address#network`. (2) **Payment moves to the sending service, provider by provider** (owner correction): the bounce keeps a payable link for the early days. Once a sending service publishes an ECONFRI key, its users' tokens can only be paid by that service, signed, after it matches the bounce to mail it sent and its user confirms. Draft 4.4, 6.2.1, 6.2.2, 10.1, 11.6–11.8; pay-worker phase 5 has both paths. Adoption isn't modelled (owner: it can't be, only planned for). Instead the deployment path keeps the transition safe at any speed: direct payment never collects card details (wallet hand-off), the sender side is built before wide receiver rollout, each provider switches when it publishes its key, direct payment is removed before standards track, and tripwires speed that up.

@@ -21,6 +21,34 @@ The ECONFRI proposal makes claims: legitimate mail stays free, the 402 reaches t
 | **H8** | Bad actors fall and stay down (score trajectory, whitepaper 3.6) | Replay shadow-period outcomes through the feedback consumer; inject complaints for known spam | Matches the published trajectory table; complaints capped and deduplicated as specified | H1 data |
 | **H9** | Enforcement loses no real mail | Phase 6: `nexustech.com.au` to enforce after H1/H2 review | 2 weeks, no wanted message lost (every reject or challenge of wanted mail is recoverable and explained) | H1 passed |
 
+## Progress
+
+| # | State | Result |
+|---|---|---|
+| H1, H2 | ⏳ Running | Shadow period started 2026-12-06 on `nexustech.com.au` (ends 2026-12-20). First message: Gmail, would-be `deliver`, score 64.4, recorded with source `shadow` |
+| H3 | ⏸️ Next | Microsoft 365 tenant first. Without custom DKIM for its domain, the tenant's mail will get the generic reject rather than a 402 (it fails the DKIM rule for the MAIL FROM organization), which is itself a finding to record |
+| H7 | ✅ Passed 2026-12-06 | Sent as a test domain from the legacy server, which the domain's SPF allows but which can't DKIM-sign for it. SPF passed, no DKIM. Reputation was keyed `address#network`, with no `domain_scores` or `composite_scores` row for the domain. Scored 54.25 it was delivered; with scores lowered into the challenge band (34.25) it got the generic reject, `unauthenticated`, never a 402 |
+| H4–H6 | ⏸️ | Wait for phase 5 |
+| H8, H9 | ⏸️ | Wait for H1 data |
+
+### Labelling (H1, H2, H9)
+
+The filter writes one `verdict_log` row per message in both modes (REP_DB, `migrations/rep/0002_verdict_log.sql`): the would-be or actual verdict, score, authentication results, From and Subject, and the full analysis. A retry (after a greylist defer) updates the row and keeps its label. Rows hold subjects and addresses, so they stay in D1 and never enter the repo.
+
+```
+bun scripts/verdicts.ts report [hours]               # unlabelled rows, default last 24 h
+bun scripts/verdicts.ts label wanted|unwanted <id>...
+bun scripts/verdicts.ts stats [shadow|enforce]       # H1 rate, H2 confusion table, wanted mail not delivered
+```
+
+`feedback_events` isn't enough for this: it records only outcomes, so would-be challenges, rejects and defers leave no row.
+
+### Cut-over notes (nexustech, 2026-12-06)
+
+- Email Routing manages the zone's MX itself; the API refuses manual MX records. A second SPF record blocked its auto-configuration, so the SPF records were merged first (keeping the existing includes).
+- After the old MX was removed, the routing MX was listed by the API but not served by the authoritative nameservers. Re-running `wrangler email routing enable` republished it. Mail sent during the gap was queued by senders (no MX means retry, not bounce).
+- Rollback: restore the previous apex MX from the DNS backup (kept outside the repo) and disable routing.
+
 ## Order
 
 ```mermaid

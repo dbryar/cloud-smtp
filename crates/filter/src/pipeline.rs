@@ -121,6 +121,7 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
             "shadow",
             &serde_json::json!({ "from": from, "to": to, "analysis": summary, "done": done }),
         );
+        record(env, &a, &raw, &from, &to, true, &summary, now).await;
         a.verdict.outcome()
     } else {
         let done = act(
@@ -134,6 +135,7 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
                 "done": done.as_ref().map_or_else(|e| format!("error: {e}"), Clone::clone),
             }),
         );
+        record(env, &a, &raw, &from, &to, false, &summary, now).await;
         done?;
         a.verdict.outcome()
     };
@@ -146,6 +148,52 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
         }
     }
     Ok(())
+}
+
+/// Writes the `verdict_log` row used for labelling. Failure is logged, never fatal.
+#[allow(clippy::too_many_arguments)]
+async fn record(
+    env: &Env,
+    a: &Analysis,
+    raw: &[u8],
+    from: &str,
+    to: &str,
+    shadow: bool,
+    summary: &serde_json::Value,
+    now: u64,
+) {
+    let headers = MessageParser::new().parse_headers(raw);
+    let subject = headers
+        .as_ref()
+        .and_then(|m| m.subject())
+        .map(|s| s.chars().take(200).collect::<String>());
+    let header_from = headers
+        .as_ref()
+        .and_then(|m| m.from())
+        .and_then(|f| f.first())
+        .and_then(|f| f.address())
+        .map(str::to_ascii_lowercase);
+    let auth = a.auth.as_ref();
+    let detail = summary.to_string();
+    let row = store::VerdictRow {
+        message_id: &a.message_id,
+        recipient: to,
+        mode: if shadow { "shadow" } else { "enforce" },
+        sender: from,
+        header_from: header_from.as_deref(),
+        subject: subject.as_deref(),
+        remote_ip: auth.and_then(|x| x.remote_ip.as_deref()),
+        spf: auth.and_then(|x| x.spf.as_deref()),
+        dkim: auth.and_then(|x| x.dkim.as_deref()),
+        dmarc: auth.and_then(|x| x.dmarc.as_deref()),
+        verdict: &label(&a.verdict),
+        score: a.score,
+        detail: &detail,
+        at: now,
+    };
+    if let Err(e) = store::log_verdict(env, &row).await {
+        worker::console_error!("verdict log failed: {e}");
+    }
 }
 
 async fn send_feedback(env: &Env, ev: &Event) -> Result<()> {
