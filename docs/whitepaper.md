@@ -10,11 +10,11 @@ Daniel Bryar, December 2026
 
 Email spam persists because the cost of sending a message is externalized to the receiver. Thirty years of technical countermeasures -- from content filters to cryptographic authentication -- have reduced spam's visibility without altering its economics. This paper argues that the only durable solution is to make unsolicited bulk email economically irrational at the protocol level.
 
-We propose a system where every sender begins with a neutral reputation and an authenticated sender sends their first message for free. Subsequent messages are free as long as the sender maintains good standing. Only senders whose behavior triggers negative reputation signals -- spam complaints, content filter hits, bulk sending without engagement -- face an economic gate. The gate imposes a payment denominated in real currency on a convex curve: the worse the reputation, the higher the cost. Payment grants one delivery attempt but does not buy reputation. Reputation is earned only through recipient behavior (reads, replies, allowlisting).
+We propose a system where every sender begins with a neutral reputation and an authenticated sender sends their first message for free. Subsequent messages are free as long as the sender maintains good standing. Only senders whose behavior triggers negative reputation signals -- spam complaints, content filter hits, bulk sending without engagement -- face an economic gate. The gate imposes a payment denominated in real currency on a convex curve: the worse the reputation, the higher the cost. Payment releases the messages it was quoted for, but it does not buy reputation; declining to pay costs a little. Reputation is earned only through recipient behavior (reads, replies, allowlisting).
 
 Unlike proof-of-work (Hashcash, Penny Black), this system cannot be amortized by specialized hardware or botnets. Unlike sender certification (Goodmail, Bonded Sender), it requires no centralized intermediary. Unlike flat postage, it imposes zero cost on legitimate senders. The payment flows directly to the recipient's domain operator -- a reversal of the economic externality that makes spam profitable.
 
-We present a reference implementation, analyze the game theory, and compare with every significant prior attempt.
+We present a reference implementation, tested on live mail and on a stablecoin test network, analyze the game theory, and compare with every significant prior attempt.
 
 ---
 
@@ -106,11 +106,11 @@ Every prior attempt at economic friction for email has failed for one of three r
 
 ### 3.1 Design Principles
 
-1. **First contact is free for authenticated senders.** Unknown senders start at neutral reputation (score 50 on a 0-100 scale). The gate uses a trust score that also weighs authentication, so a new sender that passes SPF, DKIM and DMARC scores 62.5 and sends without restriction. A new sender with SPF alone scores about 46 and pays a hundredth of a cent; one that passes neither SPF nor DKIM is refused before scoring. Any system that gates properly authenticated first contact will fail to achieve adoption because it breaks a fundamental expectation of email.
+1. **First contact is free for authenticated senders.** Unknown senders start at neutral reputation (score 50 on a 0-100 scale). The gate uses a trust score that also weighs authentication, so a new sender that passes SPF, DKIM and DMARC scores 62.5 and sends without restriction. A new sender with SPF alone scores about 46. That is below the threshold, but SPF alone can pass for anyone on shared infrastructure, so a receiver charges only senders signed by their own domain's DKIM: an SPF-only sender below 50 is refused with a generic rejection, not offered a price. One that passes neither SPF nor DKIM is refused before scoring. Any system that gates properly authenticated first contact will fail to achieve adoption because it breaks a fundamental expectation of email.
 
 2. **Payment is triggered only by bad behavior.** The gate activates when a sender's reputation drops below 50 as a result of their own actions: spam complaints, content filter hits, bounce rates, lack of engagement.
 
-3. **Payment does not buy reputation.** Payment grants one delivery attempt for one message to one recipient. The sender's reputation changes only based on what happens after delivery: reads, replies, allowlisting (positive), or spam marks, bounces (negative).
+3. **Payment does not buy reputation.** A payment covers the messages it was quoted for, one recipient's, and each is delivered once. Paying is neutral: the sender's reputation changes only based on what happens after delivery, reads, replies and allowlisting (positive), or spam marks and bounces (negative), and those count against the real sender even for paid mail. Declining to pay is not neutral: a held message that expires unpaid costs the sender a little reputation.
 
 4. **Cost is convex.** The cost function is exponential in the distance below the threshold: `price = max(1 µUSD, B · e^(k(1 − s/T)))`, with base price B = $0.0001, steepness k = 9.21 (ln 10,000) and threshold T = 50. A sender at score 45 pays $0.00025, at score 30 $0.004, at score 10 $0.16, and at score 0 $1.00, which is 10,000 times the base. Below the reject floor (score 5) there is no price at all: the message is refused. Each domain may set its own parameters.
 
@@ -120,30 +120,28 @@ Every prior attempt at economic friction for email has failed for one of three r
 
 ### 3.2 The Protocol Flow
 
+The challenge travels in the SMTP reply to the sender's own mail server, never in an email. The flow below is the one built and tested: the receiver decides after DATA, holds a copy, and releases it when paid, so the sender doesn't need to send again. A receiver that decides at RCPT TO can instead give a temporary reply and accept the retry once paid (the Internet-Draft covers both).
+
 ```mermaid
 sequenceDiagram
     participant S as Sender MTA
     participant R as Receiving MX
-    S->>R: EHLO mail.sender.example
-    R-->>S: 250 OK (ECONFRI advertised)
-    S->>R: MAIL FROM:<user@sender.example>
-    R-->>S: 250 OK
-    S->>R: RCPT TO:<user@receiver.example>
-    Note over R: Look up composite reputation<br/>(sender domain, MTA domain)
+    participant P as Payment endpoint<br/>(pay.receiver.example)
+    S->>R: MAIL FROM / RCPT TO / DATA
+    Note over R: Score the sender (sender, domain,<br/>MTA domain, IP, authentication)
     alt Case A: score >= 50
-        R-->>S: 250 OK
-        S->>R: DATA ...
-        R-->>S: 250 OK
-    else Case B: 5 <= score < 50
-        R-->>S: 450 4.7.1 Sender verification required;<br/>visit https://mx.receiver.example/pay?t=xxx
-        Note over S: Sender or a person visits the URL,<br/>pays the price, receives a token
-        S->>R: RCPT TO:<user@receiver.example> (retry)
-        R-->>S: 250 OK (token consumed)
-        S->>R: DATA ...
-        R-->>S: 250 OK
-    else Case C: score < 5
-        R-->>S: 450 4.7.1 Sender verification required
-        Note over R: No URL: cost prohibitive
+        R-->>S: 250 OK (delivered)
+    else Case B: 5 <= score < 50, signed by the sender's own domain
+        Note over R: Hold a copy, keyed by token<br/>= SHA-256(MTA domain | sender | recipient)
+        R-->>S: 555 5.7.1 ECONFRI 402 price=0.000252 USD<br/>token=… pay=https://pay.receiver.example/t/…
+        Note over S: The sender's server bounces it to the sender,<br/>or its ECONFRI-aware service handles it
+        S->>P: GET the link: 402 with x402 terms and the list of held messages
+        S->>P: pay by x402 (wallet-signed USDC transfer)
+        P-->>S: 200 paid
+        P->>R: release the quoted messages
+        Note over R: Delivered once. A resend is accepted and dropped.<br/>If delivery fails, the payment is refunded.
+    else Case C: score < 5, or not signed by its own domain
+        R-->>S: 5xx generic rejection (no price)
     end
 ```
 
@@ -213,7 +211,7 @@ The price only works if bad behaviour moves the score quickly. Reputation loss i
 | Recipient marks as spam (20, at most 25 points) | 25.0 ($0.0099) | below 5 (refused), if from a second recipient | — |
 | Recipient blocks sender (50, at most 25 points) | 25.0 ($0.0099) | below 5 (refused), if from a second recipient | — |
 
-Gain, by contrast, is linear and small (+1 delivered, +2 read, +5 replied or allowlisted), and payment adds nothing. A sender who pays to deliver mail that recipients don't want keeps falling down the curve until no price is offered. This is the economic bin: the only way out is mail that people want.
+Gain, by contrast, is linear and small (+1 delivered, +2 read, +5 replied or allowlisted), and payment adds nothing. A hold that expires unpaid subtracts a little, once per sender and recipient, so a spammer who never pays also falls. A sender who pays to deliver mail that recipients don't want keeps falling down the curve until no price is offered. This is the economic bin: the only way out is mail that people want.
 
 The speed of this fall is the critical tuning parameter of the whole system. Too slow, and a spammer works the cheap end of the curve. Too fast, and one malicious complaint can exclude a legitimate sender. Two rules balance it:
 
@@ -259,9 +257,9 @@ This is stable. No party has an incentive to deviate.
 
 HTTP/1.1 (RFC 2616, 1999) reserved status code 402 for "Payment Required" but never defined its semantics. For a quarter of a century it went unused, because there was no practical way to pay a fraction of a cent over the web. That has changed: the open x402 protocol defines how a client pays a 402 response with a stablecoin, settling in seconds for a fraction of a cent, with no account or card network. The payment endpoint in this proposal is an x402 endpoint.
 
-SMTP's situation is different: the infrastructure for temporary rejection (450 responses) and human-readable rejection text with URLs already exists and is widely deployed. Google, Microsoft, and Yahoo routinely embed URLs in SMTP rejection messages pointing to postmaster documentation and appeal forms. The payment gate reuses this exact mechanism -- the only novel element is that the URL leads to a payment endpoint rather than a troubleshooting page.
+SMTP's situation is different: rejection replies, temporary or permanent, that carry human-readable text and URLs already exist and are widely deployed, and the sender's own server returns that text to the sender in a bounce. Google, Microsoft, and Yahoo routinely embed URLs in SMTP rejection messages pointing to postmaster documentation and appeal forms. The payment gate reuses this exact mechanism -- the only novel element is that the URL leads to a payment endpoint rather than a troubleshooting page.
 
-The SMTP payment gate is, in effect, the realization of HTTP 402's original vision -- but in a protocol where the economics are more severe (the externality ratio is 100:1) and the mechanism more natural (temporary rejection is a standard SMTP operation).
+The SMTP payment gate is, in effect, the realization of HTTP 402's original vision -- but in a protocol where the economics are more severe (the externality ratio is 100:1) and the mechanism more natural (rejecting with an explanation is a standard SMTP operation).
 
 ---
 
@@ -269,20 +267,31 @@ The SMTP payment gate is, in effect, the realization of HTTP 402's original visi
 
 A reference implementation is available at `github.com/dbryar/cloud-smtp` under the Apache 2.0 license. It is written in Rust and runs on Cloudflare Workers behind Cloudflare Email Routing, so a domain needs no mail server of its own to deploy it:
 
-- **Filter Worker**: receives each inbound message from Email Routing, reads Cloudflare's authentication results (SPF, DKIM, DMARC and the client IP), greylists unknown senders, scores the sender, and accepts, challenges or rejects. Accepted mail is forwarded to another MTA or handed to an API, per domain.
-- **Payment Worker**: answers `402 Payment Required` for each challenge token in the x402 style, with USDC on Base as the first rail. A Durable Object per token makes paying and consuming a token atomic.
-- **Core library**: pure Rust with no I/O (scoring, pricing, tokens and authentication parsing), so the same logic can sit behind a conventional SMTP listener.
-
-Status: the platform behaviour the design depends on has been proven on live mail from Gmail and Postfix: the price and payment link survive in bounce messages, a thrown handler error gives the sender a retryable `421`, and forwarding preserves DKIM. The scoring engine and the payment rail are in progress. An earlier Go implementation, a standalone SMTP server, remains in the repository's history.
+- **Filter Worker**: receives each inbound message from Email Routing, reads Cloudflare's authentication results (SPF, DKIM, DMARC and the client IP), greylists unknown senders, scores the sender, and delivers, challenges or rejects. Delivered mail is forwarded to another MTA or handed to an API, per domain. A domain can run in shadow mode first, where everything is delivered and the would-be verdict is only recorded.
+- **Payment Worker**: answers `402 Payment Required` in x402 version 2 for each token, with USDC on Base as the first rail, settled through public x402 facilitators with failover between them. A browser gets a page that pays from the person's own wallet; a sending service pays in a request signed with a key it publishes in DNS. A Durable Object per token makes holding, quoting and paying atomic, and paid messages are released through a queue.
+- **Reference sending agent**: a small ECONFRI-aware sending service that signs its mail, reads the 402 in the SMTP reply, matches it to its own queued message, asks its user, and pays.
+- **Core library**: pure Rust with no I/O (scoring, pricing, tokens, x402, signatures and authentication parsing), so the same logic can sit behind a conventional SMTP listener.
 
 ### 6.1 The Email Routing Profile
 
-Email Routing decides after DATA rather than at RCPT TO, so the reference implementation adapts the protocol flow in section 3.2:
+Email Routing decides after DATA rather than at RCPT TO, so the reference implementation uses the hold-and-release form of section 3.2:
 
-- Senders that pass DMARC get a temporary failure (`421 4.3.0`), so their own server keeps the message and retries, plus one reply carrying the payment link. The first retry after payment is accepted.
-- Other senders get a permanent rejection whose text carries the price, token and payment URL, for example `555 5.7.1 ECONFRI 402 price=0.000252 USD token=… pay=https://pay.example.org/t/…`. A copy is held for at most 7 days, and payment releases it without a resend.
+- Every challenge is a permanent rejection whose text carries the price, token and payment link, for example `555 5.7.1 ECONFRI 402 price=0.000252 USD token=… pay=https://pay.example.org/t/…`. There is no other channel: no payment request is ever sent by email.
+- A copy is held, 72 hours by default and never more than 7 days. Several messages from the same sender to the same recipient wait under one token; the payment page lists them, and a payment covers exactly the messages it was quoted for.
+- Payment releases the held copies without a resend. Because the original sender's signature can't survive being sent again, the released copy comes from the recipient's own domain ("Alice via example.org"), with the original sender in Reply-To and the body unchanged.
+- A paid message that can't be delivered is refunded to the wallet that paid, after a refund window of a few days, the same way card refunds take days: the delay leaves room to deliver instead and to stop abuse. No refund is ever claimed or announced by email.
+- Temporary failures (`421`) are used only for greylisting, rate limits and internal errors.
 
----
+### 6.2 Validation So Far
+
+Each claim in this paper is a hypothesis with a test and a pass mark. Results to December 2026, on live mail and on the Base Sepolia test network (no real money):
+
+- **The 402 reaches the sender.** Gmail and Postfix keep the full reply in their bounces. A Microsoft 365 tenant behind a filtering gateway keeps it in the SMTP transcript, but shortens the summary line and rewrites the payment link through its link scanner. So a person can't rely on checking the link's domain in a bounce: the page itself, served from the recipient's domain and never asking for a card, is the check that holds, and software must read the token from the `token=` field.
+- **A person can pay from the bounce, and the message arrives once.** Paid from a browser wallet; released 5.5 seconds after payment and in the mailbox about 15 seconds after the click.
+- **A sending service pays only for its own mail.** The reference agent paid in a signed request, refused forged challenges, backscatter for mail it never sent, and links on look-alike hosts, and the receiver refused unsigned payment for its domain. The test also exposed a defect, since fixed: a resend that arrived before release removed a paid copy.
+- **Spoofing a domain through its own SPF gets no 402** and doesn't touch that domain's reputation.
+- **Payment at microtransaction scale works,** at 0.0003 to 0.014 USDC. The facilitator paid the network fee, so payers needed no other currency. One public facilitator ran out of funds for fees during the tests, so a receiver must not depend on a single facilitator. Who pays settlement fees at volume, on a main network, is still to be measured.
+- **Legitimate mail stays free:** a two-week shadow period on a real domain is under way.
 
 ## 7. Deployment Path
 
@@ -292,17 +301,19 @@ How fast domains and mail providers adopt ECONFRI can't be predicted, so the pat
 
 Any domain can deploy cloud-smtp today, behind Cloudflare Email Routing or as its own MX, with no coordination. Challenged senders see the 402 in their bounce with a link on the recipient's domain, and can pay from their own wallet by x402. There are no card payments at any stage, so a page that asks for a card is fake. Receivers issue a challenge only to senders authenticated by SPF and the domain's own DKIM, and charge at most $1.
 
+Direct payment from a bounce link carries one risk that can be reduced but not removed: it teaches people to sign payments from links, and a look-alike page can collect a signature. Pilots therefore keep it narrow. The only genuine request is a single USDC transfer up to the cap, never a token approval; the receiver publishes its payee address in DNS under its own domain, so wallets and services can check it; each domain can switch direct payment off; and reports of captured signatures are a trigger for retiring it (7.4).
+
 ### 7.2 Stage 1: The Sender Side
 
 Before ECONFRI is promoted for wide deployment, the sending side is built into at least one open-source MTA or mail provider. That side publishes a payment key, matches each bounce to a message it actually sent, and shows the request in its own interface. Receivers should not be pushed ahead of sender-side support.
 
 ### 7.3 Stage 2: Wider Deployment
 
-Each mail provider switches its users to matched payment when it publishes its key. From then on, a pay page for that provider's mail is fake by definition. The switch happens provider by provider, not on a global date.
+Each mail provider switches its users to matched payment when it publishes its key: a policy record (`v=ECONFRI1` at `_econfri.<domain>`) and an Ed25519 key that signs its payment requests. From then on, a pay page for that provider's mail is fake by definition. Customers who send under their own domain through the provider delegate to the provider's policy with a DNS alias. The switch happens provider by provider, not on a global date.
 
 ### 7.4 Stage 3: Standardization
 
-An Internet-Draft proposing the `ECONFRI` SMTP extension accompanies this whitepaper. Direct payment from a bounce link belongs only to that Experimental draft, and a later revision removes it. Forged ECONFRI-style lures appearing in the wild would bring that forward.
+An Internet-Draft proposing the `ECONFRI` SMTP extension accompanies this whitepaper. Direct payment from a bounce link belongs only to that Experimental draft, and a later revision removes it. Forged ECONFRI-style lures, or captured payment signatures, appearing in the wild would bring that forward.
 
 ### 7.5 Reputation Federation (Future)
 
@@ -332,6 +343,10 @@ Mailing lists send to opted-in subscribers who engage. Their reputation stays ab
 
 SMTP universality was already broken. Major providers reject email based on IP reputation, DNSBL presence, content heuristics, and proprietary sender scores. Google alone blocks billions of messages per day based on opaque criteria. This system makes the criteria transparent and the remedy actionable: pay the stated cost and your message will be evaluated on its merits.
 
+### "What if I pay and my message still isn't delivered?"
+
+Then you get your money back, to the wallet that paid, without asking. Every paid message ends either delivered or refunded, never both and never neither. The receiver keeps trying to deliver for a day, then schedules the refund; the refund pays out after a short window, the way card refunds take a few days, which leaves room to deliver instead and to stop anyone gaming refunds. There is no refund form and no refund email: a message telling you to claim an ECONFRI refund is fake.
+
 ### "Scammers will send fake 'pay to deliver your email' notices."
 
 They already send fake bounces, and small-payment lures work: the FBI logged more than 60,000 complaints in 2024 about texts demanding a few dollars in "unpaid tolls". ECONFRI doesn't create that channel, but it could make the lure look normal, so the protocol is built to keep every genuine request distinguishable from a forged one:
@@ -341,9 +356,10 @@ They already send fake bounces, and small-payment lures work: the FBI logged mor
 - **Challenges go only to authenticated senders.** The receiver needs SPF and the sending domain's own DKIM signature. SPF alone can pass for anyone on shared infrastructure, so this stops a forged return address from receiving a real payment request. The same rule stops spoofers from dragging a domain's reputation down.
 - **Payment moves into your own email provider.** In the early days, the bounce carries a link on the domain you wrote to, and you can pay there from your own wallet by x402. ECONFRI never takes cards, so a page asking for a card number is always fake. Once your provider supports ECONFRI, it matches the bounce to a message you actually sent and shows the request in its own interface; from then on, a page asking you to pay for that provider's mail is fake. Backscatter and forged notices never match a sent message, so a supporting provider never shows them as payable.
 - **There is a hard ceiling of $1.** A request for more is fake by definition.
+- **A genuine page asks for one thing only:** a USDC transfer up to that ceiling, to the payee its domain publishes. A request to approve token spending is fake.
 - **A paying agent recomputes the token** from the message in its own queue. It pays only for mail it actually sent, never for a request that arrived as an email.
 
-A harder case is a toll receiver: a domain, malicious or hijacked, that challenges everyone, so that real bounces from real providers carry its payment requests. We modelled it alongside forged notices, spoofed backscatter and reputation poisoning. If paying from a bounce link became a habit, a toll domain's page would be the expected place to pay, and it could harvest around 200,000 cards per million messages. Two rules remove that at every stage of adoption: the genuine flow never asks anyone to type a card number into a page (early on, you pay from your own wallet), and once your provider supports ECONFRI it shows only requests it has matched to mail you sent. With both in place, the excess over today's fraud falls to roughly 10,000, from people clicking out of habit. The $1 ceiling and payers' spending limits bound what a toll domain can collect. Measured validation is ongoing.
+A harder case is a toll receiver: a domain, malicious or hijacked, that challenges everyone, so that real bounces from real providers carry its payment requests. We modelled it alongside forged notices, spoofed backscatter and reputation poisoning. If paying from a bounce link became a habit, a toll domain's page would be the expected place to pay, and it could harvest around 200,000 cards per million messages. Two rules remove that at every stage of adoption: the genuine flow never asks anyone to type a card number into a page (early on, you pay from your own wallet), and once your provider supports ECONFRI it shows only requests it has matched to mail you sent. With both in place, the excess over today's fraud falls to roughly 10,000, from people clicking out of habit. The $1 ceiling and payers' spending limits bound what a toll domain can collect. Moving to wallets doesn't remove phishing, it changes its target: a look-alike page can ask a wallet to sign. That is why direct payment is narrowed in the pilots and retired as providers take over payment (Section 7). Measured validation is ongoing (6.2).
 
 ---
 
