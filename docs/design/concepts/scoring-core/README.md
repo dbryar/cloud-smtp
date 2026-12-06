@@ -5,7 +5,7 @@
 
 ## TL;DR
 
-`crates/core` is pure Rust with no I/O, tested natively. It holds reputation (sender, domain, IP, composite), asymmetric dynamics, lazy decay, the five-signal trust scorer, the rule engine, and new phishing rules. The Go code in `legacy/go/internal/{reputation,trust}` is a **reference for behaviour, not a contract**: no requirement to match it test for test.
+`crates/core` is pure Rust with no I/O, tested natively. It holds reputation (sender, domain, IP, composite), asymmetric dynamics, lazy decay, the five-signal trust scorer, the rule engine, and new phishing rules. The old Go code in `legacy/go/internal/{reputation,trust}` (removed; read it with `git show 52a8260:legacy/go/internal/reputation/dynamics.go` and similar) is a **reference for behaviour, not a contract**: no requirement to match it test for test.
 
 ## Carried over (from the Go design, now intent rather than parity)
 - Asymmetric dynamics: linear gain, convex loss.

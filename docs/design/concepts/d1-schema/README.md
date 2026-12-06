@@ -5,7 +5,7 @@
 
 ## TL;DR
 
-There are two D1 databases. `REP_DB` ports the reputation tables from `legacy/go/db/migrations/001_smtp_tables.up.sql`, translated to SQLite. `DIR_DB` is new and holds the recipient directory. Storage tables (objects, refs, tags, mail records) belong to the storage project.
+There are two D1 databases. `REP_DB` ports the reputation tables from `legacy/go/db/migrations/001_smtp_tables.up.sql` (removed; in git at `52a8260`), translated to SQLite. `DIR_DB` is new and holds the recipient directory. Storage tables (objects, refs, tags, mail records) belong to the storage project.
 
 ## Design
 

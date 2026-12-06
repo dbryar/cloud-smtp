@@ -112,7 +112,7 @@ Every prior attempt at economic friction for email has failed for one of three r
 
 3. **Payment does not buy reputation.** Payment grants one delivery attempt for one message to one recipient. The sender's reputation changes only based on what happens after delivery: reads, replies, allowlisting (positive), or spam marks, bounces (negative).
 
-4. **Cost is convex.** The cost function is exponential in the distance below the threshold. A sender at score 45 pays $0.01. A sender at score 30 pays $1. A sender at score 10 pays $500. The curve has no upper bound.
+4. **Cost is convex.** The cost function is exponential in the distance below the threshold: `price = max(1 µUSD, B · e^(k(1 − s/T)))`, with base price B = $0.0001, steepness k = 9.21 (ln 10,000) and threshold T = 50. A sender at score 45 pays $0.00025, at score 30 $0.004, at score 10 $0.16, and at score 0 $1.00, which is 10,000 times the base. Below the reject floor (score 5) there is no price at all: the message is refused. Each domain may set its own parameters.
 
 5. **Payment flows to the recipient's domain.** The MX operator receives the payment directly. There is no intermediary, no certification authority, no centralized toll booth.
 
@@ -160,7 +160,7 @@ Sender MTA                              Receiving MX
 
 **Not by hardware.** The cost is denominated in currency, not computation. A GPU farm cannot mine dollars. A botnet cannot generate payment tokens. The only way to pay the gate is to transfer real value.
 
-**Not by volume.** The cost is per-message and per-recipient. Sending to 1,000 recipients when gated costs 1,000x the per-message fee. At score 30 ($1/message), a campaign to 100,000 recipients costs $100,000. The economics of spam -- which depend on near-zero marginal cost -- collapse entirely.
+**Not by volume.** The cost is per-message and per-recipient. Sending to 1,000 recipients when gated costs 1,000x the per-message fee. At score 10 ($0.16/message), a campaign to 1,000,000 recipients costs $158,000. The economics of spam -- which depend on near-zero marginal cost -- collapse entirely.
 
 **Not by identity rotation.** A new identity starts at neutral (50) and sends the first message free. But the spammer gets exactly one free message per identity. After the first message triggers negative feedback, the identity is gated. Creating a million identities yields a million first messages -- but zero sustained campaigns.
 
@@ -186,15 +186,44 @@ A marketing newsletter:
 
 ### 3.5 The Cost Asymmetry
 
-This is the core economic argument:
+This is the core economic argument. The price table with the default parameters:
 
-| Actor | Messages/day | Cost at score 45 ($0.01) | Cost at score 30 ($1.00) |
-|-------|-------------|-------------------------|-------------------------|
-| Spammer | 10,000,000 | $100,000/day | $10,000,000/day |
-| B2B sales rep | 50 | $0.50/day | $50/day |
-| Newsletter (100K subs) | 100,000 | Never gated | Never gated |
+| Score | Price per message | Per 1,000,000 recipients |
+|---|---|---|
+| 50 and above | free | free |
+| 45 | $0.00025 | $252 |
+| 40 | $0.00063 | $631 |
+| 30 | $0.0040 | $3,981 |
+| 20 | $0.025 | $25,114 |
+| 10 | $0.16 | $158,447 |
+| 5 (reject floor) | $0.40 | $397,986 |
+| below 5 | refused | refused |
 
-The spammer cannot sustain even the $0.01 tier at scale. The sales rep can absorb the $1.00 tier without noticing. The newsletter never encounters the gate because its recipients opted in and engage.
+The top of the curve is deliberately cheap. A sender whose score has slipped a little pays a fraction of a cent and moves on. The amount is not the barrier there: the barrier is having to stop, pay and retry at all, which a legitimate sender does once and a bulk sender cannot do at scale.
+
+| Actor | Messages/day | Typical score | Cost/day |
+|---|---|---|---|
+| Newsletter (100K opted-in subscribers) | 100,000 | above 50 | $0 |
+| B2B sales rep who slipped to 40 | 50 | 40 | $0.03 |
+| Spammer after one filtered message (see 3.6) | 10,000,000 | about 23 | about $150,000 |
+| Spammer after one complaint | 10,000,000 | below 5 | refused at any price |
+
+A spammer would happily pay $252 per million at score 45. The defence is that a spammer does not stay at 45.
+
+### 3.6 How Fast a Spammer Falls
+
+The price only works if bad behaviour moves the score quickly. Reputation loss is convex: `penalty = base · e^(2(1 − s/100))`, so the same event costs more the lower the score already is. With the base penalties of the reference implementation, starting from a neutral 50:
+
+| Event (base penalty) | After 1 | After 2 | After 3 |
+|---|---|---|---|
+| Rule hit (5) | 36.4 ($0.0012) | 18.6 ($0.033) | below 5 (refused) |
+| Filtered as spam (10) | 22.8 ($0.015) | below 5 (refused) | — |
+| Recipient marks as spam (25) | below 5 (refused) | — | — |
+| Recipient blocks sender (50) | below 5 (refused) | — | — |
+
+Gain, by contrast, is linear and small (+1 delivered, +2 read, +5 replied or allowlisted), and payment adds nothing. A sender who pays to deliver mail that recipients don't want keeps falling down the curve until no price is offered. This is the economic bin: the only way out is mail that people want.
+
+The speed of this fall is the critical tuning parameter of the whole system. Too slow, and a spammer works the cheap end of the curve. Too fast, and one malicious complaint can exclude a legitimate sender. The base penalties above come from the reference implementation and will be tuned against live traffic (see the [design status](design/STATUS.md)). A receiving domain can also weight complaints by the complainer's own history.
 
 This is not a bug -- it is the entire point. Economic friction that scales with volume and inversely with engagement is the precise mechanism that distinguishes spam from legitimate email.
 
@@ -208,7 +237,7 @@ A rational spammer faces the following:
 
 1. **Option A: New identity, free first message.** This works exactly once. If the spammer needs N successful deliveries and creates N identities, they get N first messages. But each identity's second message requires payment at score <50 (because the first message generated negative feedback). The marginal cost of the (N+1)th message is no longer zero -- it is the cost of creating a new identity *and* burning the free first message with no follow-up. The ROI calculation now includes identity creation cost per message, which at scale approaches the same economics as the payment gate.
 
-2. **Option B: Pay through the gate.** At score 45, the cost is $0.01/message. For a campaign with a one-in-a-million success rate, the spammer needs approximately 1,000,000 messages to generate one response. Cost: $10,000 per response. If the spam-advertised product generates less than $10,000 per sale, the campaign is unprofitable. And this is at the *most favorable* gated score. At score 30, the break-even requires $1,000,000 per sale. At score 10, $500,000,000 per sale.
+2. **Option B: Pay through the gate.** For a campaign with a one-in-a-million success rate, the spammer needs about 1,000,000 messages per response. At score 45 that costs $252 per response, which a spammer could afford. But the spammer cannot stay at 45: the first batch is filtered or reported, and the score falls (section 3.6). At score 23 the same response costs about $15,000; at score 10, $158,000. One recipient complaint puts the identity below the reject floor, where no price is offered. Paying does not slow the fall, because payment never raises the score.
 
 3. **Option C: Move to softer targets.** Domains that don't implement reputation gating remain available at near-zero cost. This is the rational choice, and it creates a network effect: as more domains adopt gating, the pool of soft targets shrinks, and the system's value increases for each participating domain.
 
@@ -231,7 +260,7 @@ This is stable. No party has an incentive to deviate.
 
 ## 5. Comparison with HTTP 402
 
-HTTP/1.1 (RFC 2616, 1999) reserved status code 402 for "Payment Required" but never defined its semantics. Twenty-seven years later, it remains unused in any standard. The concept of a protocol-level payment signal for content delivery was anticipated but never implemented.
+HTTP/1.1 (RFC 2616, 1999) reserved status code 402 for "Payment Required" but never defined its semantics. For a quarter of a century it went unused, because there was no practical way to pay a fraction of a cent over the web. That has changed: the open x402 protocol defines how a client pays a 402 response with a stablecoin, settling in seconds for a fraction of a cent, with no account or card network. The payment endpoint in this proposal is an x402 endpoint.
 
 SMTP's situation is different: the infrastructure for temporary rejection (450 responses) and human-readable rejection text with URLs already exists and is widely deployed. Google, Microsoft, and Yahoo routinely embed URLs in SMTP rejection messages pointing to postmaster documentation and appeal forms. The payment gate reuses this exact mechanism -- the only novel element is that the URL leads to a payment endpoint rather than a troubleshooting page.
 
@@ -241,17 +270,20 @@ The SMTP payment gate is, in effect, the realization of HTTP 402's original visi
 
 ## 6. Implementation
 
-A complete reference implementation is available at `github.com/dbryar/cloud-smtp` under the Apache 2.0 license. The implementation includes:
+A reference implementation is available at `github.com/dbryar/cloud-smtp` under the Apache 2.0 license. It is written in Rust and runs on Cloudflare Workers behind Cloudflare Email Routing, so a domain needs no mail server of its own to deploy it:
 
-- **Reputation engine** with per-sender, per-domain, per-IP, and composite scoring
-- **Payment gate** with pluggable payment adapters (mock adapter included; Web3, Stripe, Lightning adapters planned)
-- **Trust scorer** with five weighted signals
-- **Rule engine** for per-mailbox policy customization
-- **SMTP server** with filter hooks at MAIL FROM and RCPT TO
-- **Feedback processor** for post-delivery reputation updates
-- **Lazy decay** with configurable half-life and weekly compaction
+- **Filter Worker**: receives each inbound message from Email Routing, reads Cloudflare's authentication results (SPF, DKIM, DMARC and the client IP), greylists unknown senders, scores the sender, and accepts, challenges or rejects. Accepted mail is forwarded to another MTA or handed to an API, per domain.
+- **Payment Worker**: answers `402 Payment Required` for each challenge token in the x402 style, with USDC on Base as the first rail. A Durable Object per token makes paying and consuming a token atomic.
+- **Core library**: pure Rust with no I/O (scoring, pricing, tokens and authentication parsing), so the same logic can sit behind a conventional SMTP listener.
 
-The server compiles to a single Go binary, requires PostgreSQL for reputation state, and can be deployed in front of any mail store via HTTP delivery webhook.
+Status: the platform behaviour the design depends on has been proven on live mail from Gmail and Postfix: the price and payment link survive in bounce messages, a thrown handler error gives the sender a retryable `421`, and forwarding preserves DKIM. The scoring engine and the payment rail are in progress. An earlier Go implementation, a standalone SMTP server, remains in the repository's history.
+
+### 6.1 The Email Routing Profile
+
+Email Routing decides after DATA rather than at RCPT TO, so the reference implementation adapts the protocol flow in section 3.2:
+
+- Senders that pass DMARC get a temporary failure (`421 4.3.0`), so their own server keeps the message and retries, plus one reply carrying the payment link. The first retry after payment is accepted.
+- Other senders get a permanent rejection whose text carries the price, token and payment URL, for example `555 5.7.1 ECONFRI 402 price=0.000252 USD token=… pay=https://pay.example.org/t/…`. A copy is held for at most 7 days, and payment releases it without a resend.
 
 ---
 
@@ -259,7 +291,7 @@ The server compiles to a single Go binary, requires PostgreSQL for reputation st
 
 ### 7.1 Phase 1: Single-Domain Deployment
 
-Any domain can deploy cloud-smtp as its MX server today. No coordination with other domains is required. The domain immediately benefits from reputation-gated ingress control. This is the minimum viable deployment.
+Any domain can deploy cloud-smtp today, behind Cloudflare Email Routing or as its own MX. No coordination with other domains is required. The domain immediately benefits from reputation-gated ingress control. This is the minimum viable deployment.
 
 ### 7.2 Phase 2: Reputation Federation (Future)
 
@@ -283,7 +315,7 @@ Each identity gets one free message. Creating N identities to send N messages ha
 
 ### "This favors rich senders."
 
-The cost at $0.01/message is accessible to any legitimate sender. At $1/message, it is still trivial for B2B outreach ($464 per closed deal at industry-average conversion rates). The convex curve is designed so that the first tier of friction is negligible for anyone with a genuine reason to send, while the upper tiers are prohibitive for bulk abuse.
+A legitimate sender who has slipped below the threshold pays a fraction of a cent: $0.00025 at score 45, $0.004 at score 30. For B2B outreach at score 30 and an industry-average 0.22% conversion rate, that is about $1.81 per closed deal. The convex curve is designed so that the first tier of friction is negligible for anyone with a genuine reason to send, while the lower tiers are prohibitive for bulk abuse. Until recently even a sub-cent payment cost more to process than it was worth; stablecoin settlement through x402 removes that obstacle.
 
 ### "What about mailing lists and forwarded email?"
 

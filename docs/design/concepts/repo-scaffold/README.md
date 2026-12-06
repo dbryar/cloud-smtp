@@ -45,6 +45,7 @@ No Go job. Cloudflare credentials are not needed for a dry run.
 
 ## Key Decisions
 - ✅ Go moves wholesale to `legacy/go/` and is treated as dead (owner, 2026-12-04)
+- ✅ `legacy/go/` deleted (owner, 2026-12-06). It's in git history; the last commit with it is `52a8260`
 - ✅ Only gateway crates in this repo (owner, 2026-12-04)
 - ✅ Wrangler config as `wrangler.toml`. workers-rs templates use toml, and Cloudflare now recommends `wrangler.jsonc` for new JS projects. Either works for a dry run.
 
