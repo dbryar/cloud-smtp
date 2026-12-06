@@ -358,52 +358,61 @@ async fn settle(
         .await
     };
 
-    let verify: x402::VerifyResponse = match facilitator(env, "verify", &body).await {
-        Ok(v) => v,
-        Err(e) => {
-            end(None).await?;
-            return json_error(
-                502,
-                "facilitator_unavailable",
-                &format!("The payment network didn't answer ({e}). Nothing was charged."),
-            );
+    // FACILITATOR_URL may list several facilitators; settlement moves on to the next
+    // when one fails (an empty gas wallet, an outage). That is safe: the EIP-3009 nonce
+    // can be spent once on-chain, so at most one of them can settle this authorization.
+    let bases: Vec<String> = var(env, "FACILITATOR_URL")
+        .split(',')
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut verified_payer = None;
+    let mut settled = None;
+    let mut failures = Vec::new();
+    for base in &bases {
+        match facilitator::<x402::VerifyResponse>(base, "verify", &body).await {
+            Ok(v) if v.is_valid => verified_payer = v.payer,
+            Ok(v) => {
+                // The payment itself is wrong; another facilitator would say the same.
+                end(None).await?;
+                let why = v.invalid_reason.unwrap_or_else(|| "invalid".into());
+                return json_error(
+                    402,
+                    &why,
+                    &format!("The payment was refused ({why}). Nothing was charged."),
+                );
+            }
+            Err(e) => {
+                failures.push(format!("{base} verify: {e}"));
+                continue;
+            }
         }
-    };
-    if !verify.is_valid {
-        end(None).await?;
-        let why = verify.invalid_reason.unwrap_or_else(|| "invalid".into());
-        return json_error(
-            402,
-            &why,
-            &format!("The payment was refused ({why}). Nothing was charged."),
-        );
+        match facilitator::<x402::SettleResponse>(base, "settle", &body).await {
+            Ok(s) if s.success => {
+                settled = Some(s);
+                break;
+            }
+            Ok(s) => failures.push(format!(
+                "{base} settle: {}",
+                s.error_reason.unwrap_or_else(|| "settle_failed".into())
+            )),
+            Err(e) => failures.push(format!("{base} settle: {e}")),
+        }
     }
-    let settled: x402::SettleResponse = match facilitator(env, "settle", &body).await {
-        Ok(s) => s,
-        Err(e) => {
-            // Unknown outcome: reopen, and the authorization's nonce stops a double spend.
-            end(None).await?;
-            return json_error(
-                502,
-                "facilitator_unavailable",
-                &format!("The payment network didn't answer ({e})."),
-            );
-        }
-    };
-    if !settled.success {
+    let Some(settled) = settled else {
         end(None).await?;
-        let why = settled
-            .error_reason
-            .clone()
-            .unwrap_or_else(|| "settle_failed".into());
+        worker::console_error!("settlement failed for {token}: {}", failures.join("; "));
         return json_error(
-            402,
-            &why,
-            &format!("The payment didn't go through ({why}). Nothing was charged."),
+            502,
+            "settlement_failed",
+            "The payment network couldn't settle this payment right now. Nothing was charged; try again shortly.",
         );
+    };
+    if !failures.is_empty() {
+        worker::console_log!("settled after failover: {}", failures.join("; "));
     }
 
-    let payer = settled.payer.clone().or(verify.payer).unwrap_or_default();
+    let payer = settled.payer.clone().or(verified_payer).unwrap_or_default();
     let payment = Payment {
         amount_musd: total,
         tx: settled.transaction.clone(),
@@ -445,11 +454,10 @@ async fn settle(
 }
 
 async fn facilitator<T: serde::de::DeserializeOwned>(
-    env: &Env,
+    base: &str,
     op: &str,
     body: &serde_json::Value,
 ) -> Result<T> {
-    let base = var(env, "FACILITATOR_URL");
     let headers = Headers::new();
     headers.set("Content-Type", "application/json")?;
     let mut init = RequestInit::new();
