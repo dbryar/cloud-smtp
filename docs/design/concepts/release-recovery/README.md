@@ -1,6 +1,6 @@
 # release-recovery
 
-**Level**: 🔧 Plumbing · **Complexity**: 🟧 Complex · **Status**: 🟠 Evolving (Round 8: consolidated, red-team fixes applied; design only, not built) · **Phase**: 9 · **Last Updated**: 2026-12-07
+**Level**: 🔧 Plumbing · **Complexity**: 🟧 Complex · **Status**: 🟠 Evolving (Round 9: four review passes; spike required before Stable; design only, not built) · **Phase**: 9 · **Last Updated**: 2026-12-07
 
 Settlement journal, release, dead-letter queue, refunds and their risk controls for the [pay-worker](../pay-worker/README.md). Round 8 consolidated four rounds of changes (Rounds 4–7: the owner's decisions, conflicts C1–C6, Round 6 issues R6-xx) into this one design and settled its open questions. The history is in [Resolved in rounds 5–8](#resolved-in-rounds-58).
 
@@ -29,9 +29,9 @@ All payment data lives in **`PAY_DB`**, a D1 database of its own (R6-01), so a f
 | Table | One row per | Key columns |
 |---|---|---|
 | `settlements` | payment attempt (write-ahead) | `settlement_id` (PK, see below), `token`, `nonce`, `network`, `asset`, `pay_to`, `payer` (`from`), `amount_musd`, `valid_before`, `quoted` (the quoted `[{message_key, price_musd}]`), `facilitator`, `state` (`pending`, `finishing`, `released`, `failed`), `tx`, timestamps |
-| `release_items` | message per settlement | (`settlement_id`, `message_key`) PK, `token`, `price_musd`, `state`, `review_reason` (`risk`, `possible_delivery`), `lease_until`, `outcome_unknown`, `attempts`, `dlq_rounds`, `last_error`, `error_class`, `deadline`, `refund_after`, `review_until`, `refund_from`, `refund_nonce`, `refund_tx`, `delivered_at`, `refunded_at`, `updated_at` |
+| `release_items` | message per settlement | (`settlement_id`, `message_key`) PK, `token`, `price_musd`, `state`, `review_reason` (`risk`, `possible_delivery`), `lease_id`, `lease_until`, `outcome_unknown`, `possible_delivery` (sticky), `attempts`, `dlq_rounds`, `next_attempt_at`, `last_error`, `error_class`, `deadline`, `refund_after`, `review_until`, `refund_from`, `refund_nonce`, `refund_tx`, `delivered_at`, `refunded_at`, `updated_at` |
 
-**`settlement_id` = keccak256(network ‖ asset ‖ payer ‖ nonce)**, encoded canonically: `network` as its CAIP-2 ASCII string, `asset` and `payer` as 20 raw bytes, `nonce` as 32 raw bytes, so a retry with a differently-cased address gets the same key. An EIP-3009 nonce is unique only per payer and is public once used, so it can't be a key on its own: a second payer could reuse it to collide with someone else's staged copies, items or refund (red team, Round 8). Every key, prefix and derivation below uses `settlement_id`.
+**`settlement_id` = keccak256(network ‖ asset ‖ payer ‖ nonce)**, encoded canonically: `network` as its CAIP-2 ASCII string (x402 network names such as `base-sepolia` are converted to CAIP-2 first), `asset` and `payer` as 20 raw bytes, `nonce` as 32 raw bytes, so a retry with a differently-cased address gets the same key. An EIP-3009 nonce is unique only per payer and is public once used, so it can't be a key on its own: a second payer could reuse it to collide with someone else's staged copies, items or refund (red team, Round 8). Every key, prefix and derivation below uses `settlement_id`.
 
 `settlements` replaces `payment_receipts`, whose rows move to a read-only `legacy_receipts` table (see [Migration](#migration-and-deploy-order)). Indexes: `release_items (state, refund_after)` and `(state, deadline)` as partial indexes over open states; finished rows (delivered or refunded, older than 90 days) are archived to R2 and deleted (R6-10).
 
@@ -41,7 +41,7 @@ All payment data lives in **`PAY_DB`**, a D1 database of its own (R6-01), so a f
 |---|---|---|
 | `held/<token>/<message_key>.eml` | unpaid held copies | the filter's expiry cron today (built), the token's DO alarm later (R6-17); R2 lifecycle 7 d backstop |
 | `paid/<settlement_id>/<message_key>.eml` | copies quoted for payment, staged before settlement (C1) | release, refund, or the reconciler once a row is terminal. **No lifecycle rule:** an open item can outlive any fixed age (redelivery, review), so the reconciler deletes copies and alerts on open rows older than 14 days |
-| `released/<token>/<message_key>` | empty marker: this message was sent (R6-02, built) | R2 lifecycle 30 d |
+| `released/<token>/<message_key>` | empty marker: this message was sent (R6-02, built). Phase 9 stores the `settlement_id` in it, and a missing copy counts as sent only if the marker names the same settlement | R2 lifecycle 30 d |
 
 ## Payment, step by step
 
@@ -64,7 +64,7 @@ sequenceDiagram
         P->>T: /end (settlement_id, payment) idempotent → released ids
         P->>P: sendBatch release jobs {settlement_id, message_key}
         P->>J: finishing → released
-    else refused before submission (amount changed, staging failed, /verify invalid on the first facilitator)
+    else refused before any /settle call (amount changed, busy, staging failed, /verify invalid)
         P->>J: CAS pending → failed; delete paid/<settlement_id>/
         P->>T: /end (settlement_id, none) → reopens
     else submitted but not confirmed
@@ -83,27 +83,33 @@ sequenceDiagram
 ```mermaid
 stateDiagram-v2
     [*] --> releasing: settled (items written)
-    releasing --> sending: consumer claims (lease)
+    releasing --> sending: claim (new lease_id)
+    sending --> sending: reclaim after lease expiry (new lease_id)
     sending --> delivered: send accepted
     sending --> releasing: transient failure (lease released, queue retry)
-    sending --> refund_pending: permanent failure, earlier outcomes known
-    sending --> review: permanent failure after an unknown outcome (possible_delivery)
-    sending --> releasing: lease expired (crash)
+    sending --> refund_pending: permanent failure, possible_delivery not set
+    sending --> review: permanent failure, possible_delivery set
     releasing --> stalled: queue retries exhausted (DLQ)
-    stalled --> releasing: transient, before the delivery deadline (CAS, then requeue 1 h, 4 h)
-    stalled --> refund_pending: permanent, or deadline passed
-    refund_pending --> releasing: operator redelivers (refund cancelled)
+    sending --> stalled: lease expired, queue gave up (DLQ)
+    stalled --> releasing: transient, before the deadline (next_attempt_at)
+    stalled --> refund_pending: permanent or past deadline, possible_delivery not set
+    stalled --> review: permanent or past deadline, possible_delivery set
+    releasing --> refund_pending: reconciler, past deadline (possible_delivery not set)
+    releasing --> review: reconciler, past deadline (possible_delivery set)
+    [*] --> refund_pending: late execution of a failed authorization (refund-only items)
+    refund_pending --> releasing: operator redelivers (not refund-only items)
     refund_pending --> review: risk check fails at window end
-    refund_pending --> refunding: window over, checks pass, preconditions met
+    refund_pending --> refunding: window over, checks and preconditions pass
     review --> releasing: operator redelivers
-    review --> refunding: operator clears, or (risk reviews only) review cap reached, float only
+    review --> refunding: operator decides refund, or risk review at its cap (float only)
     refunding --> refunded: refund confirmed on-chain
-    refunding --> refunding: submit failed (retry)
     refunding --> unrefundable: the token contract refuses the payee
     unrefundable --> [*]: operator resolves outside the protocol
     delivered --> [*]
     refunded --> [*]
 ```
+
+A send that completes late may also record `delivered` from `releasing`, `stalled`, `refund_pending` or `review` (see the transition rules); those edges are left out of the diagram for legibility.
 
 | State | Meaning | Copy in `paid/` |
 |---|---|---|
@@ -119,10 +125,18 @@ stateDiagram-v2
 
 **Transitions are compare-and-set** (`UPDATE … SET state = ? WHERE … AND state IN (…)`), so concurrent actors can't both win:
 
-- **Claiming** is from `releasing`, or from `sending` whose lease has expired (a consumer crashed mid-send; red team C1). A reconciler or DLQ action skips rows with a live lease, so a slow send is never mistaken for a lost job (R6-21), and treats an expired-lease `sending` row like `releasing`.
+- **Claiming** is from `releasing`, or from `sending` whose lease has expired (a consumer crashed mid-send; red team C1), and writes a fresh `lease_id`. **Every later compare-and-set from `sending` includes that `lease_id`** (fencing): a slow holder whose lease has expired can't overwrite a newer holder's work (Round 9). One exception: a holder whose send was accepted and whose fenced `delivered` CAS fails retries it unfenced, from any allowed source state, because a delivery must always be recorded. A reconciler or DLQ action skips rows with a live lease, so a slow send is never mistaken for a lost job (R6-21), and treats an expired-lease `sending` row like `releasing`.
 - **`delivered` may be written from `releasing`, `sending`, `stalled`, `refund_pending` and `review`** (a send that completes while the row has moved on still records `delivered`, and the scheduled refund is cancelled). Never from `refunding`, `refunded` or `unrefundable`; a CAS that fails there raises an alert.
 - **Entering `refunding`** requires that a facilitator answers its health check and the refund wallet's on-chain balance covers the amount (R6-21); otherwise the row stays where it was, still deliverable, and the reconciler tries again. The CAS into `refunding` comes first; then the copy is deleted and the DO forgets the id (C3); then the refund is submitted. Both follow-up steps are idempotent, and the reconciler re-runs them before any resubmission, so a crash between them is repaired.
-- **A possible delivery is never refunded automatically.** Before each send the consumer sets `outcome_unknown`; it clears it when the send's outcome is known (accepted, or a definite error recorded). If a consumer finds `outcome_unknown` already set when it claims a row, an earlier send may have reached the destination before a crash (red team H1). If this attempt then fails permanently, the row goes to `review` with `review_reason = possible_delivery`. **Such a review never times out into a refund**: only the operator decides (deliver or refund), and its alert escalates daily (red team 2, A). Ordinary outage failures carry no unknown outcome and are refunded normally (red team 2, C).
+- **A possible delivery is never refunded automatically.** Two flags:
+  - `outcome_unknown` is set just before each send and cleared only when this send's outcome is known **for certain**: the send was accepted, or it was refused with a listed validation or policy error (destination not allowed or unverified, invalid headers, content too large), which the platform raises before anything is sent. A timeout, a 5xx, a network error or anything unclassified leaves it set, because the message may have gone out (Round 9, High 1).
+  - `possible_delivery` is **sticky**: it is set whenever a claim finds `outcome_unknown` still set from an earlier attempt, and only an operator decision clears it. Every route to `refund_pending` (consumer, DLQ, reconciler) checks it, and a row with it set goes to `review` with `review_reason = possible_delivery` instead (Round 9, Critical 1). Such a review never times out into a refund: the operator decides (deliver or refund), and its alert escalates daily. An operator redelivery that then fails permanently returns to review, not to an automatic refund.
+
+  **One predicate guards every route to a refund.** `may_have_arrived = possible_delivery OR outcome_unknown`. Any actor that moves a row towards a refund (consumer, DLQ, reconciler step 3, anything added later) evaluates it on the row it is updating, inside the same compare-and-set: if true, the row goes to `review` (`possible_delivery`) and `possible_delivery` is set; only if false may it go to `refund_pending`. A row's `outcome_unknown` therefore protects it even when no consumer ever claims it again: a timed-out last attempt, or a crash on the last queue try (Round 9 final check, Critical).
+
+  `possible_delivery` is cleared only by an operator **refund** decision (Clear) or by a recorded delivery. An operator *redelivery* does not clear it, so a redelivery that fails permanently returns to review.
+
+  Ordinary outage failures leave neither flag set, because their outcome is known, so they're refunded normally.
 
 ## Timing
 
@@ -138,28 +152,29 @@ The longest automatic path from payment to an outcome is therefore about 11 days
 
 Jobs carry `{settlement_id, message_key}`; the consumer reads the row (which stores the `token`, needed for the marker and the rewrite) and the copy at `paid/<settlement_id>/<key>.eml`.
 
-1. Claim the row (`releasing`, or `sending` with an expired lease → `sending`, lease 2 min), noting whether `outcome_unknown` was already set; then set it. A row in any other state: ack and stop (this makes queue redelivery harmless, as seen in H6).
+1. Claim the row (`releasing`, or `sending` with an expired lease → `sending`, new `lease_id`, lease 2 min). If `outcome_unknown` is already set, set `possible_delivery`. Then set `outcome_unknown`. A row in any other state: ack and stop (this makes queue redelivery harmless, as seen in H6).
 2. Resolve the destination **now**, from `DIR_DB` (R6-15): a domain's delivery change while mail is held or paid is respected. API-mode domains are staged with the filter's message shape and no rewrite (R6-26). In API mode `delivered` means handed to `DELIVER_QUEUE`; from there the storage project's consumer owns delivery and must accept a message idempotently (by `rawKey`). That is the boundary of this rule.
 3. Send (forward: the rewritten copy through `send_email`, carrying the hold-time verdict headers, R6-08).
-4. On success: write the `released/` marker, set `delivered` (CAS), then delete the copy. If the Worker dies between the send and the state change, the expired lease lets a retry send again: a duplicate, accepted (the destination can deduplicate on `X-Original-Message-ID`); if that retry fails permanently, the row goes to `review` (`possible_delivery`), never to an automatic refund. Emit a neutral `delivered_paid` feedback event carrying the sender's identity keys (R6-11).
-5. On failure: classify, record, release the lease (back to `releasing`). Permanent → `refund_pending` at once, or `review` (`possible_delivery`) if an earlier outcome was unknown; transient or unknown → the queue retries (60 s apart, 20 tries).
+4. On success: write the `released/` marker (with the `settlement_id`), set `delivered` (CAS with the `lease_id`), then delete the copy. A copy found missing **with** a `released/` marker naming this row's `settlement_id` means an earlier attempt of this item sent it: CAS to `delivered`. A marker naming another settlement means the message was delivered under a different payment; this item is not delivered and goes the refund route. If the Worker dies between the send and the state change, the expired lease lets a retry send again: a duplicate, accepted (the destination can deduplicate on `X-Original-Message-ID`); if that retry fails permanently, the row goes to `review` (`possible_delivery`), never to an automatic refund. Emit a neutral `delivered_paid` feedback event carrying the sender's identity keys (R6-11).
+5. On failure: classify, record, release the lease (back to `releasing`). Permanent → `refund_pending` at once, or `review` if `may_have_arrived` (after this attempt's own outcome is recorded); transient or unknown → the queue retries (60 s apart, 20 tries).
 
 | Class | Examples | Action |
 |---|---|---|
-| Permanent | Destination not allowed or unverified, `invalid headers set` and other validation errors, content too large, copy missing (and no `released/` marker), unknown delivery mode | Schedule refund (`refund_pending`), or `review` (`possible_delivery`) after an unknown outcome; alert |
-| Transient | Rate limit, Cloudflare internal error, network failure, temporary delivery failure | Retry; after the queue gives up, the DLQ requeues until the deadline |
+| Permanent | Destination not allowed or unverified, `invalid headers set` and other validation errors, content too large, copy missing (and no `released/` marker), unknown delivery mode | Schedule refund (`refund_pending`), or `review` if `may_have_arrived`; alert |
+| Transient | Rate limit, Cloudflare internal error, network failure, temporary delivery failure (timeouts and 5xx leave `outcome_unknown` set) | Retry; after the queue gives up, the DLQ requeues until the deadline |
 | Unknown | Anything not recognized | As transient; the deadline still bounds it |
 
 A permanent failure caused by our own bug (like H4's headers) still schedules a refund. The alert tells the operator to fix it, and the refund window is the time to fix it and redeliver instead.
 
 ## Dead-letter queue
 
-`edge-mail-release-dlq` is the release queue's dead-letter queue. Its consumer sets the row `stalled` (from `releasing`, or `sending` with an expired lease), then: transient and before the deadline → increment `dlq_rounds`, CAS `stalled → releasing` and requeue with a delay (1 h for the first round, then every 4 h); permanent, or past the deadline → `refund_pending` (or `review` after an unknown outcome) and an alert. A legacy job (old format, no row) that reaches the DLQ only raises an alert.
+`edge-mail-release-dlq` is the release queue's dead-letter queue. Its consumer sets the row `stalled` (from `releasing`, or `sending` with an expired lease), then: transient and before the deadline → increment `dlq_rounds`, set `next_attempt_at` (1 h for the first round, then every 4 h), CAS `stalled → releasing` and requeue with that delay; permanent, or past the deadline → `refund_pending`, or `review` if `may_have_arrived`; and an alert. A legacy job (old format, no row) that reaches the DLQ only raises an alert.
 
 ## Refund
 
 - **Wallet:** a separate refund wallet holding a float; key in a Worker secret (`REFUND_WALLET_KEY`), one per network. The receiving wallet's key never reaches a Worker. A stolen refund key loses at most the float.
-- **Mechanism:** sign `transferWithAuthorization` (refund wallet → payer, `price_musd` in the asset's units) and settle it through the facilitators with failover, `payTo` = payer. The facilitator pays the gas (spike above).
+- **Mechanism:** sign `transferWithAuthorization` (refund wallet → payer, `price_musd` in the asset's units, `validBefore` = now + 1 hour) and settle it through the facilitators with failover, `payTo` = payer. The facilitator pays the gas (spike above). A resubmission re-sends the *same* signed authorization while it is valid; once its `validBefore` has passed unused (by block time), the same wallet signs again with the same nonce.
+- **Key rotation:** a retired refund key is kept until no row in `refunding` names its address as `refund_from`. A refund is never re-signed by a different wallet while a previous authorization could still execute (Round 9, Medium 4).
 - **Nonce (exactly once):** `refund_nonce = keccak256("ECONFRI-refund\0" ‖ settlement_id (32 bytes) ‖ message_key (16 bytes))`. The contract accepts it once. A crash anywhere is recovered by reading `authorizationState(refund_wallet, refund_nonce)`.
 - **Order:** preconditions → CAS to `refunding`, recording `refund_from` (the refund wallet's address now; checks always use it, so rotating the refund key can't make an issued refund look unused, red team 2, H) → delete the copy → DO `/forget` the id (C3, so a later resend is a new message, challenged and payable again) → submit → on confirmation `refunded`. The reconciler re-runs the delete and `/forget` before any resubmission.
 - **Amount and network:** the message's `price_musd`, on the settlement's `network` and `asset` (R6-14). Never across networks: a testnet payment is never refunded on mainnet.
@@ -213,13 +228,13 @@ flowchart TD
 
 ## Reconciler (pay Worker cron, every 15 minutes)
 
-1. **`pending` settlements older than 5 minutes:** read `authorizationState(payer, nonce)` on the settlement's network, together with the latest block's timestamp from the same node. Used → CAS to `finishing` and continue at step 2 (messages late, never lost; the payer isn't charged again). Unused, and the **block's** timestamp is past `validBefore` plus 60 s → it can never execute: `failed`, delete staged copies, `/end(none)`. Otherwise wait. Judging by the node's block time, not the Worker's clock, stops a lagging node from turning a mined payment into a "failed" one (red team H2).
+1. **`pending` settlements older than 5 minutes:** fetch the latest block (number and timestamp), then read `authorizationState(payer, nonce)` **at that block number**, so the state and the time come from the same block even behind a load-balanced RPC (Round 9, Medium 5). Used → CAS to `finishing` and continue at step 2 (messages late, never lost; the payer isn't charged again). Unused, and the **block's** timestamp is past `validBefore` plus 60 s → it can never execute: `failed`, delete staged copies, `/end(none)`. Otherwise wait. Judging by the node's block time, not the Worker's clock, stops a lagging node from turning a mined payment into a "failed" one (red team H2).
 2. **`finishing` settlements older than 5 minutes:** re-run the idempotent finish (items, `/end`, jobs) and mark `released`.
-3. **Lost jobs:** rows in `releasing`, `stalled`, or `sending` with an expired lease, **unchanged for longer than the retry horizon** (30 minutes, beyond the queue's own retries, so it never overrides the DLQ's back-off): past the deadline → `refund_pending` (or `review` after an unknown outcome); before it → requeue.
+3. **Lost jobs:** rows in `releasing`, `stalled`, or `sending` with an expired lease, past `max(updated_at, next_attempt_at)` + 30 minutes (so the DLQ's 1 h and 4 h back-off is respected; Round 9, Medium 1): past the deadline → `refund_pending`, or `review` if `may_have_arrived`; before it → CAS the row to `releasing` (from `stalled`, or `sending` with an expired lease) and requeue (Round 9 final check, Medium 1).
 4. **`refund_pending` past `refund_after`:** the risk decision. `risk` reviews past `review_until`: pay with the float check only. `possible_delivery` reviews: escalate the alert daily.
-5. **`refunding` rows:** re-run the copy delete and `/forget`, then read `authorizationState(refund_from, refund_nonce)`: used → `refunded`; unused → resubmit; refused by the contract → `unrefundable`.
-6. **`failed` settlements, once, after `validBefore` plus a margin by block time:** check `authorizationState(payer, nonce)`. If someone executed the signed authorization after all (it stayed valid until `validBefore`), refund the full amount to the payer (red team 2, D).
-7. **Health:** recompute baselines, float target and runway; delete `paid/` copies of terminal rows; alert on low float, a tripped breaker, a row in `refunding` for more than 24 hours, or **any open row older than 14 days**.
+5. **`refunding` rows:** re-run the copy delete and `/forget`, then read `authorizationState(refund_from, refund_nonce)`: used → `refunded`; unused → resubmit. A refused submission is re-read first (a nonce just used by an earlier submission is also refused); only when the asset's blocklist view says the payer is blocked does the row become `unrefundable` (Round 9 final check, Medium 2).
+6. **`failed` settlements:** on every run, re-run `/end(settlement_id, none)` and delete staged copies (both idempotent), so a crash after the CAS to `failed` can't leave the token locked or copies behind (Round 9, Medium 2). Once, after `validBefore` plus a margin by block time: check `authorizationState(payer, nonce)`. If someone executed the signed authorization after all, create `release_items` rows from the settlement's `quoted` set directly in `refund_pending` (each with its own `refund_nonce` from its `message_key`), so the late payment is refunded through the normal, tracked path (Round 9, Medium 3). These items are **refund-only**: they have no copy, can't be redelivered, and their refund skips `/forget` (the message may have been delivered under another payment). The insert is idempotent (primary key), and the "checked" flag on the settlement is set only after it (Round 9 final check, High and Medium 4).
+7. **Health:** recompute baselines, float target and runway; delete `paid/` copies of terminal rows and of `failed` settlements; alert on low float, a tripped breaker, a row in `refunding` for more than 24 hours, or **any open row older than 14 days**.
 
 Every step reads the chain or replays idempotent work, so running it twice is harmless.
 
@@ -227,8 +242,8 @@ Every step reads the chain or replays idempotent work, so running it twice is ha
 
 Behind Cloudflare Access, on the pay Worker (`/admin/…`), each a single compare-and-set plus a job (R6-21):
 
-- **Redeliver** an item in `refund_pending` or `review` (→ `releasing`; cancels the refund, sets a new delivery deadline of now + 24 h and clears `refund_after`, so the deadline doesn't send it straight back);
-- **Clear** an item in `review` (→ refund now, preconditions still apply);
+- **Redeliver** an item in `refund_pending` or `review` (→ `releasing`; cancels the refund, sets a new delivery deadline of now + 24 h and clears `refund_after`, so the deadline doesn't send it straight back; leaves `possible_delivery` as it is; not offered for refund-only items);
+- **Clear** an item in `review` (→ refund now, preconditions still apply; this is the operator decision that clears `possible_delivery`);
 - **Reset** a breaker scope;
 - **Status**: open items, liability, float and runway, breaker state, recent alerts.
 
@@ -250,7 +265,7 @@ Triggers: a permanent release failure; a refund to `review`; a breaker trip; low
 
 | Attack | Why it fails |
 |---|---|
-| Refund and delivery both | The copy is deleted before a refund is submitted, and `delivered` can't be written over `refunding` |
+| Refund and delivery both | The copy is deleted before a refund is submitted; `delivered` can't be written over `refunding`; and no route to a refund is taken while `may_have_arrived` holds |
 | Make delivery fail to get money back | You get back what you paid, to where you paid from. No gain |
 | Drain the float with refunds | Each refund needs a prior payment of at least its amount; the refund window, scoped velocity and concentration limits and the breaker bound the rate |
 | Trip the breaker to block others' refunds | Breakers are scoped by destination and error class; a global trip needs liability above the float (R6-21) |
@@ -272,6 +287,16 @@ Triggers: a permanent release failure; a refund to `review`; a breaker trip; low
 - **Owner, 2026-12-06:** a refund window (72 h default, like card refunds) before refunds pay; sub-cent refunds automated; limits risk-evaluated and variable with sensible defaults; alerts to `postmaster@<domain>` (owner's address in development); partial refunds.
 - **Owner, 2026-12-07 (Round 7):** payment covers a quoted set; payment is reputation-neutral but attributable.
 - **Round 8 (settled in design):** journal before `/begin`, with the quoted set; `settlement_id` = keccak(network ‖ asset ‖ payer ‖ nonce); stage paid copies before settlement, stop if staging fails; a `/begin`/`/end` lock tagged with the settlement; the `sending` lease and reclaim of expired leases; `outcome_unknown` (a possible delivery goes to an operator-only review, never an automatic refund); explicit source states for `delivered`; insert-only journal with every settlement transition a CAS from `pending`; the live flow never fails a submitted payment; refund order with idempotent repair; pay risk reviews at the review cap with the float check only, never write off; refund a failed authorization executed late; scoped breakers; concentration by policy domain; facilitators settle refunds (spike passed); the refund nonce derivation; `unrefundable`; redelivery resets the deadline; the DO alarm checks for open items; block-time judgement of `validBefore`; admin routes behind Access; legacy receipts kept read-only.
+
+## Spike before Stable (Round 9)
+
+Four review passes found a new interleaving bug each time (2, then 1, then 1, then 1 Critical), each in a different route through the same state machine. The rule now rests on one predicate (`may_have_arrived`) and compare-and-set transitions, which is the right shape, but paper review has stopped being a reliable way to prove it. Before this concept is marked Stable:
+
+- Write the per-message state machine and the settlement journal transitions as pure code in `core` (no I/O): states, guards, flags, leases, the predicate.
+- Model-check it with exhaustive tests: every interleaving, up to a bounded depth, of consumer claim, send outcome (accepted, refused, timeout), lease expiry, DLQ, reconciler steps, operator redeliver and clear, refund submit and confirm, late execution of a failed authorization, and a crash between any two steps. Assert the rule on every reachable terminal state: never delivered and refunded, never paid with neither outcome, at most one refund per item, no refund while `may_have_arrived` holds except by an operator decision.
+- Whatever the model finds is fixed in this design first, then in the model.
+
+This becomes build step 0 of phase 9: the same pure state machine is then what the pay Worker runs.
 
 ## Build order
 
@@ -299,6 +324,8 @@ Phase 9, after phase 8 in the [validation plan](../proposal-validation/README.md
 | R6-14 | Rails mixed across networks | `network`, `asset`, `pay_to` everywhere; no cross-network refunds |
 | R6-15, R6-26 | Stale destination; API-mode shape | Re-resolve at release; filter's stage shape |
 | R6-21 | Twelve internal gaps | Folded into the sections above (lease, CAS rules, preconditions, review cap, scoped breakers, admin routes, status fallback, second alert channel, indexes, migration) |
+| Round 9 final check | 1 Critical (DLQ and reconciler refunding a row whose last send timed out), 1 High (a marker from another settlement counted as delivery), 5 Medium, 3 Low | One predicate, `may_have_arrived`, guards every route to a refund; markers carry the `settlement_id`; step-6 items refund-only and idempotent; step 3 CASes to `releasing` before requeue; blocklist confirmed before `unrefundable`; redelivery doesn't clear `possible_delivery`; unfenced `delivered` fallback |
+| Round 9 verification | 1 Critical (the possible-delivery flag cleared by a later transient error), 1 High ("definite error" undefined), 6 Medium, 4 Low | Sticky `possible_delivery`; `outcome_unknown` cleared only on success or a listed pre-send refusal; `next_attempt_at`; failed-settlement cleanup every run; late-executed payment refunded via items; refund `validBefore`, same-signature resubmission and key retention; block-pinned chain reads; `lease_id` fencing; complete state diagram; missing-copy-with-marker → delivered |
 | Round 8 red team, second pass | 1 Critical (a possible delivery refunded at the review cap), 1 High (a retried request overwriting a settled row), 6 Medium, 4 Low | `review_reason` (possible-delivery reviews never time out), `outcome_unknown` instead of attempted, insert-only journal with CAS from `pending`, the live flow never fails a submitted payment, late execution of a failed authorization refunded, `/end` from the journal's quoted ids, retry horizon and `dlq_rounds`, blocklist view and `refund_from`, no lifecycle rule on `paid/`, explicit `delivered` sources, canonical `settlement_id` |
 | Round 8 red team | 2 Critical (a crashed `sending` row stranded; a non-unique settlement key), 3 High (a delivered message refunded after a crash; a lagging node failing a mined payment; no recovery source for the quoted set and lock), 8 Medium, 4 Low | `settlement_id`, lease reclaim, `attempted_at` → review, block-time `validBefore`, journal-first with the quoted set and a tagged lock, staging failure stops, single CAS to `finishing`, repairable refund order, `unrefundable`, DLQ CAS, token stored on items, DO alarm checks open items, deadline reset on redelivery, legacy receipts read-only, per-refund max in the flow |
 

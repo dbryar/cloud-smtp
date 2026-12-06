@@ -1,6 +1,6 @@
 # cloud-smtp (Edge Mail gateway) — Design Status
 
-**Current Round**: Round 8 — release recovery settled in design (consolidated, red-teamed twice); back on the validation plan
+**Current Round**: Round 9 — release recovery verified twice more; a model-checking spike is needed before it can be Stable
 **Last Updated**: 2026-12-07
 **Source**: "Edge Mail: Rust-on-Workers Redesign of cloud-smtp", rev 37 (https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq), archived in [archive/](archive/edge-mail-design-doc-rev37.txt), with the owner's answers of 2026-12-04 applied on top.
 
@@ -26,7 +26,7 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
 | [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks, then phase 9 (release recovery, tests R1–R6). H4, H6, H7 passed; H3 1 of 5; H5 testnet done; H1/H2 shadow period on nexustech until 2026-12-20 |
 | [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ✅ Built | x402 v2 on Base Sepolia via x402.org; Token DO; release by send_email. H4 passed (released 5.5 s after payment). Failed releases: see release-recovery |
-| [release-recovery](concepts/release-recovery/README.md) | 9 | 🔧 Plumbing | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ Design only | Round 8: consolidated into one design and red-teamed twice (2 Critical and 3 High, then 1 Critical and 1 High, all fixed). `PAY_DB` journal written first, with the quoted set; `settlement_id` per payer and network; copies staged before settlement; leases and compare-and-set transitions; possible deliveries go to an operator, never an automatic refund; refunds through facilitators (spike passed); risk controls with scoped breakers. Next: one verification pass, then Stable |
+| [release-recovery](concepts/release-recovery/README.md) | 9 | 🔧 Plumbing | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ Design only | Rounds 8–9: consolidated; four review passes (2, 1, 1, 1 Critical, each a different interleaving, all fixed). The rule now rests on one predicate (`may_have_arrived`) and compare-and-set transitions. **Spike required before Stable:** a pure state model in core, model-checked over every interleaving and crash point |
 
 Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 🔴 Exploring · ⚠️ Conflicting.
 
@@ -81,6 +81,17 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. ~~Which domains go first in shadow mode?~~ nexustech.com.au (2026-12-06).
 
 ## Recent Decisions
+- 2026-12-07 (Round 9): **Release recovery verification.** Two more review passes. Each found one Critical, each a different route that could refund a message which may already have arrived.
+  - **Root-cause fix:** one predicate, `may_have_arrived` (= the sticky `possible_delivery` or `outcome_unknown`), now guards every route to a refund, inside the compare-and-set.
+  - **Also fixed:**
+    - `released/` markers carry the `settlement_id`;
+    - `lease_id` fencing;
+    - `next_attempt_at`;
+    - block-pinned chain reads;
+    - refund-only items for a late-executed failed authorization;
+    - refund resubmission and key retention;
+    - blocklist confirmed before `unrefundable`.
+  - **CDS signal:** a new interleaving bug in every pass means paper review has diminishing returns. Before Stable, a **spike** writes the state machine as pure code in core and model-checks every interleaving and crash point against the rule. This becomes phase 9 build step 0.
 - 2026-12-07 (Round 8): **Release recovery consolidated and red-teamed** ([release-recovery](concepts/release-recovery/README.md)).
   - **Spike passed:** a public facilitator settles a transfer to an arbitrary address (tx `0x50f0bcb4…`), so refunds go through facilitators with no gas wallet of our own.
   - **First review:** 2 Critical, 3 High, 8 Medium, 4 Low.
