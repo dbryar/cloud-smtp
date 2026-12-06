@@ -30,7 +30,7 @@ This concept decides what happens to a sender scoring from 5 to under 50. In ECO
 
 ### Option D, found in the Round 3 spike: real "deny for retry"
 
-The spike showed that **throwing from the email handler gives the sender a temporary failure** (4xx). Gmail retried the same message 6 minutes later. That is ECONFRI's original model, which the source doc assumed Email Routing couldn't do. The 4xx carries **no text of ours**, so the payment link has to travel separately:
+The spike showed that **throwing from the email handler gives the sender a temporary failure** (4xx). Gmail retried the same message 6 minutes later. The exact reply is `421 4.3.0 Upstream error, please check https://developers.cloudflare.com/email-routing/postmaster ...`, and Gmail's "delivery incomplete" notice said it would keep retrying for about 2 days in all. That is ECONFRI's original model, which the source doc assumed Email Routing couldn't do. The 4xx carries **no text of ours**, so the payment link has to travel separately:
 
 | Sender | First attempt | While unpaid | After paying |
 |---|---|---|---|
@@ -44,7 +44,9 @@ What D adds:
 Risks:
 - The behaviour is **undocumented**, and Cloudflare could change it. Option C stays as the fallback, behind a config switch.
 - Each retry runs the Worker again, so it costs a little CPU. Cheap header checks keep that small.
-- The payment window is whatever the sender's queue lifetime is.
+- The payment window is whatever the sender's queue lifetime is: about 2 days for Gmail (observed), 5 days for a default Postfix.
+- The sender sees a generic Cloudflare "Upstream error" and a link to Cloudflare's postmaster page, not ours. Our `reply()` has to explain it.
+- `421` is a connection-level code, so some MTAs may close the connection and retry the whole batch. That's harmless, because each recipient is evaluated again.
 - Whether D replaces C for DMARC-passing senders is **an owner decision**.
 
 **Structured reason (A and C)**: there are no custom SMTP headers on a reject, so the "payment header" has to live in the reason text. Proposal:
