@@ -1,6 +1,8 @@
-# Release recovery: dead-letter queue and refunds
+# release-recovery
 
-**Parent**: [pay-worker](README.md) · **Status**: 🟡 Stable (Round 4, design only, not built; owner decisions recorded) · **Last Updated**: 2026-12-06
+**Level**: 🔧 Plumbing · **Complexity**: 🟧 Complex · **Status**: 🟠 Evolving (Round 5, design only, not built) · **Phase**: 9 · **Last Updated**: 2026-12-07
+
+Dead-letter queue, settlement reconciliation and refunds for the [pay-worker](../pay-worker/README.md). Introduced in Round 4 with the owner's decisions; integrated in Round 5, which resolved conflicts C1–C6 (see [Round 5 integration](#round-5-integration)).
 
 ## Why
 
@@ -24,6 +26,8 @@ Nothing else is acceptable: not "paid and lost", not "paid twice", not "refunded
 ## Per-message lifecycle after payment
 
 Today the `Token` Durable Object forgets a message once its payment releases it, except for its Message-ID hash (used to drop resends). After payment, the lifecycle moves to a journal in D1, which the cron can scan; Durable Objects can't be listed.
+
+**Where the copy lives (C1):** when a payment settles, each paid copy moves from `held/<token>/<key>.eml` to `paid/<settlement>/<key>.eml`. `held/` is for unpaid mail: the filter's expiry cron deletes it at the hold TTL (72 h), and the R2 lifecycle deletes it at 7 days. A paid copy can need up to about 11 days (24 h delivery deadline + 72 h refund window + 7 days review), so it must be out of reach of both. `paid/` has its own R2 lifecycle backstop of 14 days. The 7-day hard cap in [challenge-flow](../challenge-flow/README.md) still applies to unpaid mail: it exists so spam that never pays doesn't cost storage, and paid mail is owed an outcome.
 
 ```mermaid
 stateDiagram-v2
@@ -101,13 +105,15 @@ New D1 table `settlements` (REP_DB), replacing `payment_receipts`. A row is writ
 
 This closes the H5 gap: today an unknown outcome reopens the token, and if money did move, the sender could be charged again on a second attempt. With the journal, the token stays locked (`settling`) until the reconciler decides.
 
+**Settlement lock (C2):** the built `Token` DO releases its settling lock after `SETTLE_TIMEOUT_SECS` (120 s). For a journaled settlement, that timeout goes: the lock is released only by `/end`, from the pay flow or from the reconciler. The reconciler can always decide on its next run (every 15 minutes), because after the authorization's `validBefore` (at most 300 s after signing) it can never settle. The worst case is a token locked for about 20 minutes after a crash, and the page says "payment in progress" meanwhile.
+
 ### 2. Release items
 
 New D1 table `release_items`, one row per message per settlement:
 
 | Column | |
 |---|---|
-| `settlement_nonce`, `token_hash`, `message_key` | Primary key; `message_key` names `held/<token>/<key>.eml` |
+| `settlement_nonce`, `token_hash`, `message_key` | Primary key; the copy is `paid/<settlement_nonce>/<message_key>.eml` |
 | `price_musd` | That message's share of the payment, so a partial failure is refunded exactly |
 | `state` | `releasing`, `stalled`, `refund_pending`, `review`, `delivered`, `refunding`, `refunded` |
 | `refund_after` | When a scheduled refund may be paid: the end of its refund window |
@@ -148,6 +154,8 @@ A permanent failure caused by our own bug (like H4's headers) still refunds. The
 **Assumption to check first when building:** public facilitators settle an authorization whatever its `payTo` (they have no reason to restrict it, but this hasn't been tested). If one does restrict it, the fallback is to submit `transferWithAuthorization` ourselves from a gas wallet holding a little ETH.
 
 **Exactly once:** the refund's EIP-3009 nonce is `keccak256("ECONFRI-refund" | settlement_nonce | message_key)`. A second refund for the same message reuses that nonce and is rejected by the USDC contract. A crash at any point is recovered by asking the chain (`authorizationState(refund_wallet, refund_nonce)`), never by re-deciding.
+
+**Deduplication after a refund (C3):** the `Token` DO keeps released Message-ID hashes so a resend is accepted and dropped. A refunded message must not stay in that set: if the sender resends it after the refund, it would be dropped silently. So the refund step calls the DO's `POST /forget` with the refunded ids before the refund is submitted. A resend is then a new message: challenged again, and payable again. Only delivered ids stay.
 
 **Amount:** the message's `price_musd`. When one payment released several messages and only some failed, only those are refunded.
 
@@ -231,7 +239,7 @@ There's no email. The pay page and its JSON are the status channel, as they alre
 
 ## Operator alerts
 
-Alerts go to the operator, never to the payer. They are sent by `send_email` to `ALERT_TO`, which must be a verified Email Routing destination, at most once an hour as a digest, and are also logged at error level.
+Alerts go to the operator, never to the payer. They are sent through a separate `send_email` binding, `ALERT_MAIL`, restricted to `ALERT_TO` (which must be a verified Email Routing destination), so a bug in alerting can't mail anyone else. They go at most once an hour as a digest, and are also logged at error level.
 - **Default `ALERT_TO`:** `postmaster@<operator domain>`.
 - **During planning, testing and development:** the owner's own address, set in `.env` and Worker configuration, never committed.
 
@@ -256,6 +264,19 @@ An operator alert is not a payment request: it goes to the operator's own addres
 | Fake "your ECONFRI refund is ready" email | No refund is ever announced by email, and there's nothing to claim: refunds arrive in the payer's wallet unprompted. Draft 11.6 gains this sentence |
 | Double refund after a crash | A deterministic nonce means the contract accepts it once |
 
+## Round 5 integration
+
+Conflicts found when this design was checked against the concepts and code it touches (analysis kept outside the repo, in `.agent.work/cds/`), and how each was resolved:
+
+| # | With | Resolution |
+|---|---|---|
+| C1 | challenge-flow, the filter's expiry cron, R2 lifecycle on `held/` | Paid copies move to `paid/` (14-day backstop), out of reach of unpaid-mail expiry |
+| C2 | `core::token` settling lock (120 s timeout, built) | For journaled settlements the lock is released only by `/end` (pay flow or reconciler) |
+| C3 | `Token` DO deduplication | Refunded ids are forgotten before the refund, so a resend isn't silently dropped |
+| C4 | [worker-topology](../worker-topology/README.md) | New queue, cron, secret, var and a restricted `ALERT_MAIL` binding added there |
+| C5 | [d1-schema](../d1-schema/README.md) | `rep/0003`: `settlements` replaces `payment_receipts` (rows copied), plus `release_items` |
+| C6 | [pay-worker](../pay-worker/README.md) | Its current "unknown outcome reopens" behaviour is marked as superseded by this design |
+
 ## Draft changes (phase 8)
 
 - **6.3 (Token Consumption):** a receiver that accepts payment for a message it then can't deliver MUST refund that message's price to the address that paid, within a stated period, and MUST NOT both deliver and refund.
@@ -269,12 +290,20 @@ An operator alert is not a payment request: it goes to the operator's own addres
 3. **Alert address:** `postmaster@<domain>` by default; the owner's own address for planning, testing and development (kept outside the repo).
 4. **Partial refunds:** only the messages that failed are refunded.
 
-## Build order (when approved)
+## Build order
 
-1. Settlement journal and reconciler step 1 (it also fixes the H5 unknown-outcome gap on its own).
-2. Release items, consumer idempotency, error classification.
+Phase 9, after phase 8 in the [validation plan](../proposal-validation/README.md#order). It gates production use on mainnet, not H5's single 0.0001 USDC mainnet test.
+
+1. Settlement journal (`rep/0003`), the settlement lock change (C2) and reconciler step 1. This also fixes the H5 unknown-outcome gap on its own.
+2. Release items, the move to `paid/` (C1), consumer idempotency, error classification.
 3. DLQ and its consumer.
-4. Refund wallet, refund signing via the facilitator, the refund window, reconciler steps 2–5.
+4. Refund wallet, refund signing via the facilitator, `/forget` (C3), the refund window, reconciler steps 2–5.
 5. Risk controls: `pay-config:v1`, the measurements, the decision flow and the breaker.
 6. Status on the pay page and in the JSON; alerts.
 7. Tests: unit tests for classification, the nonce derivation, the state transitions and the risk decision (core); live tests on testnet for an unverified destination (permanent → refund), a forced transient failure past a short test deadline, a delivery that succeeds inside the refund window (the refund is cancelled), a tripped breaker, and a killed Worker mid-settlement (the reconciler finishes it).
+
+## Relationships
+- Part of: [pay-worker](../pay-worker/README.md) (runs in the pay Worker, uses the `Token` DO)
+- Depends on: [d1-schema](../d1-schema/README.md) (`settlements`, `release_items`), [worker-topology](../worker-topology/README.md) (DLQ, cron, secrets, `ALERT_MAIL`), [delivery](../delivery/README.md) (the release paths it retries)
+- Constrains: [challenge-flow](../challenge-flow/README.md) (paid copies leave `held/`), the Internet-Draft 6.3, 7.1, 11.6 (phase 8)
+- Validated by: [proposal-validation](../proposal-validation/README.md) phase 9 tests

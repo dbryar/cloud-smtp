@@ -1,7 +1,7 @@
 # cloud-smtp (Edge Mail gateway) — Design Status
 
-**Current Round**: Round 4 — validating the proposal (phase 3 filter live; plan in proposal-validation)
-**Last Updated**: 2026-12-06
+**Current Round**: Round 5 — release recovery integrated; back on the validation plan (proposal-validation), with release recovery as phase 9
+**Last Updated**: 2026-12-07
 **Source**: "Edge Mail: Rust-on-Workers Redesign of cloud-smtp", rev 37 (https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq), archived in [archive/](archive/edge-mail-design-doc-rev37.txt), with the owner's answers of 2026-12-04 applied on top.
 
 ## Scope
@@ -24,12 +24,13 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | Lookups, greylist, rate limits, Spamhaus (cached), trust + phishing + rules, verdict, delivery, feedback consumer, shadow mode per domain |
 | [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | One trust score drives the gate; complaints capped at 25 and counted once per recipient. Reputation, identity (PSL), trust, rules (`header_contains` evaluated), phishing, `gate::decide` |
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
-| [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks. H7 passed; H1/H2 shadow period running on nexustech until 2026-12-20 |
-| [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟡 Medium | ✅ Built | x402 v2 on Base Sepolia via x402.org; Token DO; release by send_email. H4 passed (released 5.5 s after payment). Before mainnet: dead-letter queue or refund for failed releases |
+| [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks, then phase 9 (release recovery, tests R1–R6). H4, H6, H7 passed; H3 1 of 5; H5 testnet done; H1/H2 shadow period on nexustech until 2026-12-20 |
+| [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟡 Medium | ✅ Built | x402 v2 on Base Sepolia via x402.org; Token DO; release by send_email. H4 passed (released 5.5 s after payment). Failed releases: see release-recovery |
+| [release-recovery](concepts/release-recovery/README.md) | 9 | 🔧 Plumbing | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ Design only | New in Round 5. Every paid message ends delivered or refunded to the payer, never both: settlement journal and on-chain reconciler, DLQ, a refund window (72 h) with risk-evaluated limits, deterministic refund nonces. Conflicts C1–C6 resolved this round. Gates production mainnet use |
 
 Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 🔴 Exploring · ⚠️ Conflicting.
 
-**Implementation readiness**: ⏸️ Not ready. Phase 0 is built. challenge-flow, delivery and pay-worker each wait on a phase 1 or phase 5 spike.
+**Implementation readiness**: phases 0–5 are built and validated in part (see proposal-validation). Remaining order: H1/H2 shadow period → H8, H9; H3 providers; H5 mainnet payment → phase 8 (draft) → **phase 9 release recovery** (design only; must be 🟢 Converged before it's built).
 
 ## Changes from the source doc (owner, 2026-12-04)
 
@@ -78,7 +79,16 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. ~~Which domains go first in shadow mode?~~ nexustech.com.au (2026-12-06).
 
 ## Recent Decisions
-- 2026-12-06 (Round 4): **Release recovery designed** ([pay-worker/release-recovery.md](concepts/pay-worker/release-recovery.md), not built). Every paid message ends delivered or refunded to the paying address, never both. A write-ahead settlement journal and an on-chain reconciler (`authorizationState`) close the unknown-settlement gap; a DLQ requeues transient failures until a 24 h delivery deadline. Owner decisions: refunds wait out a refund window (default 72 h, like card refunds) for risk protection, during which delivering instead cancels them; sub-cent refunds are automated; float and per-time-slice limits are risk-evaluated and variable, with bootstrap defaults (velocity against the baseline failure rate, concentration, liquidity, a circuit breaker); review delays but can't withhold; partial refunds; alerts go to postmaster@ by default. A refund goes from a separate float wallet through the facilitators, with a nonce derived from the message, so the contract accepts it only once. No refund is ever requested or announced by email.
+- 2026-12-07 (Round 5): **Release recovery made a concept and integrated** ([release-recovery](concepts/release-recovery/README.md), phase 9, last in the plan by owner decision). Conflicts found and resolved:
+  - **C1 (High):** paid copies would be deleted by the unpaid-mail expiry (72 h) and the 7-day R2 cap. They now move to `paid/`, with a 14-day backstop.
+  - **C2 (High):** the built 120 s settling timeout could reopen a token while money might have moved. A journaled settlement's lock is now released only by `/end` from the pay flow or the reconciler.
+  - **C3 (High):** a refunded message stayed in the duplicate set, so a resend would have been silently dropped. Refunded ids are forgotten before the refund.
+  - **C4:** worker-topology gains the DLQ, the cron, `REFUND_WALLET_KEY`, `ALERT_TO` and a restricted `ALERT_MAIL` binding.
+  - **C5:** d1-schema plans `rep/0003` (`settlements` replaces `payment_receipts`, plus `release_items`).
+  - **C6:** pay-worker's current unknown-outcome behaviour is marked as superseded.
+
+  **Churn:** low. One new concept; integration notes in five others, with no redesigns. Validation plan order updated, with phase 9 tests R1–R6.
+- 2026-12-06 (Round 4): **Release recovery designed** ([release-recovery](concepts/release-recovery/README.md), not built). Every paid message ends delivered or refunded to the paying address, never both. A write-ahead settlement journal and an on-chain reconciler (`authorizationState`) close the unknown-settlement gap; a DLQ requeues transient failures until a 24 h delivery deadline. Owner decisions: refunds wait out a refund window (default 72 h, like card refunds) for risk protection, during which delivering instead cancels them; sub-cent refunds are automated; float and per-time-slice limits are risk-evaluated and variable, with bootstrap defaults (velocity against the baseline failure rate, concentration, liquidity, a circuit breaker); review delays but can't withhold; partial refunds; alerts go to postmaster@ by default. A refund goes from a separate float wallet through the facilitators, with a nonce derived from the message, so the contract accepts it only once. No refund is ever requested or announced by email.
 - 2026-12-06 (Round 4): **H6 passed**: `_econfri` records specified in draft 6.2.1 (policy `v=ECONFRI1` at `_econfri.<mta-domain>`, Ed25519 keys at `<selector>._econfri.<mta-domain>`, RFC 9421 signature over `@method`, `@target-uri`, `payment-signature`, keyed under the token's own MTA domain). A reference agent paid only for its own mail, refused forged and backscatter challenges, and its resend was deduplicated. **H5 finding:** the public facilitator ran out of gas; the pay Worker now fails over between facilitators.
 - 2026-12-06 (Round 4): **H4 passed**: a person paid from the bounce with a browser wallet, and the held message was released 5.5 s later and delivered once. Released copies keep only header fields Cloudflare's `send_email` allows, and carry the original Message-ID in `X-Original-Message-ID`.
 - 2026-12-06 (Round 4): **Phase 5 pay Worker built and deployed on Base Sepolia** ([pay-worker](concepts/pay-worker/README.md)). Owner decisions: a released copy is re-sent with From rewritten via the recipient domain (original in Reply-To and Original-From); one payment releases every message waiting under a token, priced as their sum; the testnet receiving key is generated and kept outside the repo. **H3, first provider:** a Microsoft 365 tenant behind Proofpoint keeps the 402 in the SMTP transcript but truncates the summary line and rewrites the pay link through URL Defense, so the draft can't rely on people checking the link's domain.
