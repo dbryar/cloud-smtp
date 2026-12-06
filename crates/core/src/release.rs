@@ -106,7 +106,8 @@ fn display(from: &str) -> String {
 }
 
 /// The released copy: From is `"<name> via <rcpt_domain>" <released_from>`, the original
-/// From becomes Reply-To (unless one exists) and `X-Original-From`, an
+/// From becomes Reply-To (unless one exists) and `X-Original-From`, the original
+/// Message-ID is kept in `X-Original-Message-ID` (Cloudflare sets its own), an
 /// `X-ECONFRI-Released` field records the token, and only [`KEEP`] fields are copied.
 /// The body is unchanged.
 pub fn rewrite(raw: &[u8], released_from: &str, rcpt_domain: &str, token: &str) -> Vec<u8> {
@@ -118,6 +119,11 @@ pub fn rewrite(raw: &[u8], released_from: &str, rcpt_domain: &str, token: &str) 
         .map(|f| value(f))
         .unwrap_or_default();
     let has_reply_to = all.iter().any(|f| name(f) == "reply-to");
+    // Cloudflare replaces Message-ID on send, so the original travels in an X- field.
+    let original_id = all
+        .iter()
+        .find(|f| name(f) == "message-id")
+        .map(|f| value(f));
 
     let mut out = Vec::with_capacity(raw.len() + 256);
     let mut line = |s: String| {
@@ -133,6 +139,9 @@ pub fn rewrite(raw: &[u8], released_from: &str, rcpt_domain: &str, token: &str) 
         if !has_reply_to {
             line(format!("Reply-To: {original_from}"));
         }
+    }
+    if let Some(id) = original_id.filter(|id| !id.is_empty()) {
+        line(format!("X-Original-Message-ID: {id}"));
     }
     line(format!("X-ECONFRI-Released: token={token}; paid"));
     for f in all {
