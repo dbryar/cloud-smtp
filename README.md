@@ -113,7 +113,6 @@ crates/pay       402 payment Worker + Token Durable Object
 migrations/rep   D1: reputation, rules, feedback, payment receipts
 migrations/dir   D1: domains, addresses, aliases, allow/block lists
 docs/design      CDS design workspace (STATUS.md is the entry point)
-legacy/go        original Go implementation (dead, reference only)
 ```
 
 ## Develop
@@ -132,6 +131,8 @@ cd crates/filter && bunx wrangler deploy --dry-run   # same for crates/pay
 - **[Concept](docs/concept.md)**: economic ingress control (the problem, the design, how it works)
 - **[IETF Internet-Draft](docs/draft-bryar-econfri-smtp-00.md)**: the ECONFRI SMTP extension
 - **[Design status](docs/design/STATUS.md)**: the current design, decisions, spike results and open questions
+
+An earlier Go implementation (a standalone SMTP server) was removed after the Rust rewrite. It's in the git history: `git show 52a8260:legacy/go/README.md`.
 
 ## License
 
