@@ -1,7 +1,7 @@
 //! Delivery once a message is accepted: forward as an MTA, or stage it for an API.
 //! Design: `docs/design/concepts/delivery/README.md`.
 
-use crate::store::Domain;
+use crate::store::{Directory, Domain};
 use worker::{Date, Env, ForwardableEmailMessage, Headers, Result};
 
 /// `X-` headers recording the verdict, added on the forward path.
@@ -11,14 +11,14 @@ pub async fn deliver(
     message: &ForwardableEmailMessage,
     env: &Env,
     domain: &Domain,
-    resolved: &str,
+    dir: &Directory,
     raw: &[u8],
     headers: &VerdictHeaders,
     verdict: &serde_json::Value,
 ) -> Result<String> {
     match domain.delivery_mode.as_str() {
-        "forward" => forward(message, domain, resolved, headers).await,
-        "api" => stage(message, env, resolved, raw, verdict).await,
+        "forward" => forward(message, domain, &dir.resolved, dir.via_alias, headers).await,
+        "api" => stage(message, env, &dir.resolved, raw, verdict).await,
         other => Err(worker::Error::RustError(format!(
             "domain {} has unknown delivery mode {other}",
             domain.name
@@ -32,13 +32,20 @@ async fn forward(
     message: &ForwardableEmailMessage,
     domain: &Domain,
     resolved: &str,
+    via_alias: bool,
     headers: &VerdictHeaders,
 ) -> Result<String> {
-    let (local, dom) = resolved.rsplit_once('@').unwrap_or((resolved, ""));
-    let dest = domain
-        .delivery_target
-        .replace("{local}", local)
-        .replace("{domain}", dom);
+    // An alias names its destination outright; anything else goes through the domain's
+    // template (`{local}`, `{domain}`), which may also be a fixed catch-all address.
+    let dest = if via_alias {
+        resolved.to_string()
+    } else {
+        let (local, dom) = resolved.rsplit_once('@').unwrap_or((resolved, ""));
+        domain
+            .delivery_target
+            .replace("{local}", local)
+            .replace("{domain}", dom)
+    };
     let h = Headers::new();
     for (name, value) in headers {
         let clean: String = value.chars().filter(|c| !c.is_control()).collect();

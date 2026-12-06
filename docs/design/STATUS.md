@@ -1,6 +1,6 @@
 # cloud-smtp (Edge Mail gateway) — Design Status
 
-**Current Round**: Round 3 — phase 3 filter pipeline live on the spike domain
+**Current Round**: Round 4 — validating the proposal (phase 3 filter live; plan in proposal-validation)
 **Last Updated**: 2026-12-06
 **Source**: "Edge Mail: Rust-on-Workers Redesign of cloud-smtp", rev 37 (https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq), archived in [archive/](archive/edge-mail-design-doc-rev37.txt), with the owner's answers of 2026-12-04 applied on top.
 
@@ -24,6 +24,7 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | Lookups, greylist, rate limits, Spamhaus (cached), trust + phishing + rules, verdict, delivery, feedback consumer, shadow mode per domain |
 | [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | One trust score drives the gate; complaints capped at 25 and counted once per recipient. Reputation, identity (PSL), trust, rules (`header_contains` evaluated), phishing, `gate::decide` |
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
+| [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | Hypotheses H1–H9 with tests and pass marks; shadow period first (needs DNS go-ahead) |
 | [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | First rail proposed: x402, USDC on Base. Spike: facilitator minimums |
 
 Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 🔴 Exploring · ⚠️ Conflicting.
@@ -77,6 +78,7 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. Which domains go first in shadow mode?
 
 ## Recent Decisions
+- 2026-12-06 (Round 4): Validation plan written ([proposal-validation](concepts/proposal-validation/README.md)): nine hypotheses from the proposal's claims, ordered so the two-week shadow period starts first.
 - 2026-12-06 (Round 3): **Payment is x402 token exchange from supported wallets only. No cards or bank rails, no exceptions, at any stage** (owner: the "no wallet" problem is accepted). This is what makes "a page asking for a card is fake" hold from the first pilot. Draft 6.2 now specifies x402; card and bank payment is forbidden.
 - 2026-12-06 (Round 3): **Abuse model run.** Five scenarios (forged notices, toll receiver organic and with a spoof of your domain, honest-receiver backscatter, reputation poisoning) under five policies. Decisions: (1) **built**: a 402 needs SPF plus DKIM from the MAIL FROM organization, and reputation is attributed to a domain only with its DKIM; unsigned mail is keyed `address#network`. (2) **Payment moves to the sending service, provider by provider** (owner correction): the bounce keeps a payable link for the early days. Once a sending service publishes an ECONFRI key, its users' tokens can only be paid by that service, signed, after it matches the bounce to mail it sent and its user confirms. Draft 4.4, 6.2.1, 6.2.2, 10.1, 11.6–11.8; pay-worker phase 5 has both paths. Adoption isn't modelled (owner: it can't be, only planned for). Instead the deployment path keeps the transition safe at any speed: direct payment never collects card details (wallet hand-off), the sender side is built before wide receiver rollout, each provider switches when it publishes its key, direct payment is removed before standards track, and tripwires speed that up.
 - 2026-12-06 (Round 3): **No payment-request emails.** The option D reply was built and worked live, but the owner removed it: a receiver that emails payment requests makes forged ones believable. Every challenge is now a 402 reject plus a held copy, and only when SPF passed for the envelope sender. The pay link stays in the reject text, same domain only. Draft gains 11.6–11.8 (payment-request fraud, payer requirements, toll receivers and bounce amplification) and the single-`|` token. **Spike opened:** unintended consequences at scale, see [abuse.md](concepts/challenge-flow/abuse.md).

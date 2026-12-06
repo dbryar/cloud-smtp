@@ -101,7 +101,7 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
                 message,
                 env,
                 &domain,
-                &dir.resolved,
+                &dir,
                 &raw,
                 &headers,
                 &serde_json::json!({ "error": e.to_string() }),
@@ -116,16 +116,7 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
     let outcome = if shadow {
         let mut headers = verdict_headers(&a);
         headers.push(("X-Edge-Mail-Shadow", label(&a.verdict)));
-        let done = deliver::deliver(
-            message,
-            env,
-            &domain,
-            &dir.resolved,
-            &raw,
-            &headers,
-            &summary,
-        )
-        .await?;
+        let done = deliver::deliver(message, env, &domain, &dir, &raw, &headers, &summary).await?;
         log(
             "shadow",
             &serde_json::json!({ "from": from, "to": to, "analysis": summary, "done": done }),
@@ -200,7 +191,7 @@ async fn act(
                 message,
                 env,
                 domain,
-                &dir.resolved,
+                dir,
                 raw,
                 &verdict_headers(a),
                 summary,

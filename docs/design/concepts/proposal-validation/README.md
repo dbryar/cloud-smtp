@@ -1,0 +1,58 @@
+# proposal-validation
+
+**Level**: 🛣️ Highway · **Complexity**: 🟧 Complex · **Status**: 🟠 Evolving (Round 4) · **Phases**: 3, 5, 6, 8
+**Last Updated**: 2026-12-06
+
+## TL;DR
+
+The ECONFRI proposal makes claims: legitimate mail stays free, the 402 reaches the sender, a sender can pay and the mail then arrives once, payment is cheap enough at this scale, a sending service can pay automatically, and the design adds no new attack vector. This concept turns each claim into a hypothesis with a test and a pass mark, and orders the work so that the slow tests start first. The results feed the Internet-Draft (phase 8) before submission.
+
+## Hypotheses
+
+| # | Claim (whitepaper / draft) | Test | Pass mark | Needs |
+|---|---|---|---|---|
+| **H1** | Legitimate mail is free: authenticated first contacts score 50+ | Shadow mode on `nexustech.com.au` for 2 weeks; owner labels each message wanted or unwanted | ≥ 95% of wanted mail scores 50+; every wanted message that wouldn't have been delivered is explained | DNS go-ahead (apex MX moves to Email Routing) |
+| **H2** | Unwanted mail is challenged or rejected | Same shadow data, plus the Spamhaus and phishing signals | Most unwanted mail scores under 50; reported as a confusion table | H1 data |
+| **H3** | The 402 reaches the sender intact and readable | Send from each major provider to `test@opencall-api.com`; record the bounce each one generates: code, reason text, link shown, clickable, truncated | The 402 line with price, token and link survives at every provider tested, or the draft records which ones don't keep it | Accounts at Outlook.com, Yahoo, iCloud, Fastmail, a Microsoft 365 tenant, a Postfix server (Gmail and Postfix done in phase 1) |
+| **H4** | A person can pay from the bounce, and the message arrives exactly once | Phase 5 pay Worker on Base Sepolia (testnet USDC, no real money): challenge, pay from a wallet by x402, held copy released; then resend, and check the duplicate is suppressed | Released within 1 minute of payment; arrives once; resend deduplicated by Message-ID | Phase 5 build; a testnet wallet |
+| **H5** | Paying is cheap at microtransaction scale | x402 facilitator on testnet, then one mainnet payment of 0.0001 USDC | The facilitator accepts a 100-unit payment; fee and latency recorded. If the fee is more than the payment, record it: the barrier is willingness to pay, not revenue | Phase 5; a small mainnet balance for one test |
+| **H6** | A sending service can pay automatically for mail it sent, and only that mail | Reference sending agent: sends through a real MTA, parses the 402, recomputes the token from its own message, pays by x402 with a signed request (key in DNS), resends | It pays only when the token matches its own message, refuses a forged 402 and backscatter, and the receiver refuses unsigned payment for its MTA domain | Phase 5; draft 6.2.1 key format settled |
+| **H7** | Spoofing a domain through shared SPF infrastructure gets no 402 and doesn't touch the domain's reputation | Send as an SPF-authorized domain from a server that can't DKIM-sign for it (the legacy server, with a test domain whose SPF includes it) | Generic reject or delivery, never a 402; no `domain_scores` row for the spoofed domain; reputation keyed `address#network` | A test domain whose SPF includes the legacy server; no DNS changes on live domains |
+| **H8** | Bad actors fall and stay down (score trajectory, whitepaper 3.6) | Replay shadow-period outcomes through the feedback consumer; inject complaints for known spam | Matches the published trajectory table; complaints capped and deduplicated as specified | H1 data |
+| **H9** | Enforcement loses no real mail | Phase 6: `nexustech.com.au` to enforce after H1/H2 review | 2 weeks, no wanted message lost (every reject or challenge of wanted mail is recoverable and explained) | H1 passed |
+
+## Order
+
+```mermaid
+flowchart TD
+    subgraph Now[Can start now]
+        H3[H3 bounce rendering<br/>across providers]
+        H7[H7 spoof test]
+        P5[Phase 5 pay Worker<br/>Base Sepolia]
+    end
+    subgraph Approval[Needs DNS go-ahead]
+        H1[H1/H2 shadow mode<br/>nexustech, 2 weeks]
+    end
+    P5 --> H4[H4 pay and release once]
+    P5 --> H5[H5 facilitator fees]
+    P5 --> H6[H6 reference sending agent]
+    H1 --> H8[H8 trajectory replay]
+    H1 --> H9[H9 enforce, 2 weeks]
+    H4 --> D[Phase 8: draft updated with results]
+    H6 --> D
+    H9 --> D
+    H3 --> D
+```
+
+- **Start the shadow period first.** It takes two weeks of calendar time and runs in the background while everything else is built.
+- **H3 and H7 are quick** and need no code changes.
+- **Phase 5 unlocks H4–H6.** Testnet only until H5's single mainnet payment.
+
+## Out of scope here
+
+- Real spammer behaviour at scale and the abuse model's parameters. That is the measured half of the scale spike in [challenge-flow/abuse-model.md](../challenge-flow/abuse-model.md); H3 covers only its bounce-rendering part.
+- Adoption. It's planned for (the deployment path), not tested.
+
+## Relationships
+- Tests: [filter-pipeline](../filter-pipeline/README.md), [challenge-flow](../challenge-flow/README.md), [pay-worker](../pay-worker/README.md), [scoring-core](../scoring-core/README.md), [delivery](../delivery/README.md)
+- Feeds: the Internet-Draft and whitepaper (phase 8)
