@@ -25,7 +25,7 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | One trust score drives the gate; complaints capped at 25 and counted once per recipient. Reputation, identity (PSL), trust, rules (`header_contains` evaluated), phishing, `gate::decide` |
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
 | [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks. H7 passed; H1/H2 shadow period running on nexustech until 2026-12-20 |
-| [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | First rail proposed: x402, USDC on Base. Spike: facilitator minimums |
+| [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟡 Medium | ✅ Built | x402 v2 on Base Sepolia via x402.org; Token DO; release by send_email. Awaiting H4 (first wallet payment) |
 
 Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 🔴 Exploring · ⚠️ Conflicting.
 
@@ -78,6 +78,7 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. ~~Which domains go first in shadow mode?~~ nexustech.com.au (2026-12-06).
 
 ## Recent Decisions
+- 2026-12-06 (Round 4): **Phase 5 pay Worker built and deployed on Base Sepolia** ([pay-worker](concepts/pay-worker/README.md)). Owner decisions: a released copy is re-sent with From rewritten via the recipient domain (original in Reply-To and Original-From); one payment releases every message waiting under a token, priced as their sum; the testnet receiving key is generated and kept outside the repo. **H3, first provider:** a Microsoft 365 tenant behind Proofpoint keeps the 402 in the SMTP transcript but truncates the summary line and rewrites the pay link through URL Defense, so the draft can't rely on people checking the link's domain.
 - 2026-12-06 (Round 4): **nexustech.com.au moved to Email Routing in shadow mode** (owner go-ahead). Catch-all to `edge-mail-filter`, forwarding to the existing mailboxes; the shadow period (H1/H2) runs to 2026-12-20. Verdicts are read from Workers Logs and the delivered headers; no separate stats store (owner: Cloudflare already provides logging). **H7 passed**: a domain spoofed through its own SPF gets no 402 and no domain reputation.
 - 2026-12-06 (Round 4): Validation plan written ([proposal-validation](concepts/proposal-validation/README.md)): nine hypotheses from the proposal's claims, ordered so the two-week shadow period starts first.
 - 2026-12-06 (Round 3): **Payment is x402 token exchange from supported wallets only. No cards or bank rails, no exceptions, at any stage** (owner: the "no wallet" problem is accepted). This is what makes "a page asking for a card is fake" hold from the first pilot. Draft 6.2 now specifies x402; card and bank payment is forbidden.

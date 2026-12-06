@@ -1,7 +1,7 @@
 # pay-worker
 
-**Level**: 🏘️ Neighborhood · **Complexity**: 🟨 Moderate · **Status**: 🟠 Evolving (Round 1) · **Phase**: 5
-**Last Updated**: 2026-12-04
+**Level**: 🏘️ Neighborhood · **Complexity**: 🟨 Moderate · **Status**: 🟡 Stable (Round 4, built) · **Phase**: 5
+**Last Updated**: 2026-12-06
 
 ## TL;DR
 
@@ -45,6 +45,41 @@ The owner wants a simple, very cheap coin that is easy to integrate and not poli
 | BSV | Ruled out by owner (political) |
 
 **Spike (phase 5)**: confirm the facilitator accepts a 100-unit (0.0001 USDC) payment and what it charges per settlement. If settlement costs more than the payment, that's acceptable: the barrier is the willingness to pay, not revenue. Otherwise batch: let a sender prepay a small balance (e.g. 0.01 USD) that the `Token` DO draws down.
+
+## As built (phase 5, 2026-12-06)
+
+```mermaid
+sequenceDiagram
+    participant S as Sending MTA
+    participant F as filter
+    participant R2 as R2 held/
+    participant T as Token DO
+    participant P as pay Worker
+    participant X as x402 facilitator
+    participant Q as release queue
+    S->>F: message (score in challenge band)
+    F->>R2: held/<token>/<msg>.eml + delivery metadata
+    F->>T: POST /hold
+    T-->>F: Held {total, count} or Duplicate
+    F-->>S: 555 ECONFRI 402 price=<total> token pay=https://pay.<rcpt-domain>/t/<token>
+    Note over S: person opens the link from the bounce
+    P->>T: GET /state
+    P-->>S: 402 PAYMENT-REQUIRED (page for browsers)
+    S->>P: POST /t/<token>/pay PAYMENT-SIGNATURE (EIP-3009, wallet-signed)
+    P->>T: POST /begin {amount}
+    P->>X: /verify, then /settle
+    P->>T: POST /end {payment} → released messages
+    P->>Q: one job per message
+    Q->>R2: read, rewrite From, send_email to the verified destination, delete
+```
+
+- **Rail:** x402 v2, `exact` scheme, USDC on Base Sepolia (`eip155:84532`, contract `0x036C…CF7e`, EIP-712 `USDC`/`2`, checked on-chain), through the public `x402.org/facilitator` (no API key). One micro-USD is one USDC atomic unit.
+- **Token DO** (`core::token`): several messages can wait under one token (same MTA domain, sender and recipient). The 402 quotes their total, and one payment releases them all. `begin` checks the amount equals the current total (a message held since the quote gives `amount_changed`) and locks for 120 s so two payments can't both settle. Released Message-ID hashes are kept for a week, so a resend is accepted and dropped. A message within 15 minutes of expiry is no longer payable, so the expiry cron can't delete a copy just paid for.
+- **Release** (`core::release`): the filter can't forward after the email handler returns, so the pay Worker re-sends through `send_email` from `released@<rcpt-domain>`. From becomes `"<name> via <rcpt-domain>"`, the original From goes to Reply-To (unless one exists) and Original-From, DKIM/ARC/Authentication-Results are dropped, and the body is kept byte for byte. API-mode domains are staged as the filter would.
+- **Sending-service path:** if `_econfri.<mta-domain>` has a TXT record starting `v=ECONFRI1` (provisional format), direct payment is refused and the page only explains. Signed payment (RFC 9421) is H6.
+- **Direct cap:** totals above 1 USD can't be paid directly.
+- **Receipts:** `payment_receipts`, one row per settlement transaction (`migrations/rep/0002_payment_receipts.sql`).
+- **Facilitator failures:** the token reopens; an unknown settle outcome is safe to retry because the EIP-3009 nonce can only be spent once.
 
 ## Relationships
 - Depends on: [gate-economics](../gate-economics/README.md), [challenge-flow](../challenge-flow/README.md)
