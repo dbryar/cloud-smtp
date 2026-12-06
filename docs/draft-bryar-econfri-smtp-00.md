@@ -1,7 +1,7 @@
 ```
 Internet-Draft                                                D. Bryar
 Intended status: Experimental                              Independent
-Expires: August 28, 2026                           February 25, 2026
+Expires: June 9, 2027                               December 6, 2026
 
 
         Economic Friction Extension for SMTP (ECONFRI)
@@ -38,7 +38,7 @@ Status of This Memo
    at any time.  It is inappropriate to use Internet-Drafts as
    reference material or to cite them other than as "work in progress."
 
-   This Internet-Draft will expire on August 28, 2026.
+   This Internet-Draft will expire on June 9, 2027.
 
 Copyright Notice
 
@@ -247,6 +247,17 @@ Table of Contents
    A sending entity that rotates its DKIM key SHOULD expect its
    reputation to reset to neutral for the new key.
 
+   Reputation MUST NOT be attributed to a domain, or to an address
+   within it, unless the message carries a valid DKIM signature
+   from a domain in the same organization.  SPF alone does not
+   identify a domain's own mail: any customer of shared
+   infrastructure that a domain's SPF record authorizes can pass
+   SPF for that domain.  Mail authenticated by SPF alone is
+   attributed to the envelope address qualified by the connecting
+   network, and to the network.  Without this rule an attacker can
+   spoof a domain into a low score, and the domain's legitimate
+   users are then challenged (Section 11.8).
+
 
 5.  Challenge Response Format
 
@@ -262,7 +273,9 @@ Table of Contents
 
    -  450 is the SMTP reply code for temporary rejection
    -  4.7.30 is the enhanced status code (see Section 8)
-   -  challenge-uri is an HTTPS URI where payment may be submitted
+   -  challenge-uri is an HTTPS URI where payment may be submitted.
+      Its host MUST be the recipient's domain or a subdomain of it
+      (see Section 11.6)
 
    Example:
 
@@ -305,6 +318,11 @@ Table of Contents
    HTTPS scheme.  The URI MUST contain a token parameter that
    uniquely identifies the payment obligation.
 
+   The host of the challenge URI MUST be the domain of the
+   envelope recipient or a subdomain of it.  A payer MUST verify
+   this against the recipient of the message it sent, and MUST
+   NOT pay a challenge whose URI fails the check.
+
    The structure of the URI path and additional parameters are
    at the discretion of the receiving MTA operator.  However,
    the following query parameters are RECOMMENDED:
@@ -317,14 +335,64 @@ Table of Contents
    The challenge URI SHOULD resolve to an HTTP endpoint that:
 
    (a)  On GET, returns a response with status 402 (Payment
-        Required) containing:
-        -  The payment amount (in a specified currency)
-        -  Accepted payment methods
-        -  Wallet address or payment destination
+        Required) carrying x402 [X402] payment requirements:
+        -  The payment amount and asset
+        -  The network and the receiver's pay-to address
         -  Token expiry time
+   (b)  On POST with a valid x402 payment payload, marks the
+        token as paid and returns 200 OK.
 
-   (b)  On POST with valid payment proof, marks the token as
-        paid and returns 200 OK.
+   All ECONFRI payment is an x402 token exchange from a wallet,
+   whether the payer is a person (Section 6.2.2) or a sending
+   service (Section 6.2.1).  A payment endpoint MUST NOT accept
+   payment card or bank payments and MUST NOT collect card
+   numbers or account credentials.  There are no exceptions:
+   a genuine ECONFRI payment never involves entering card
+   details, so any request that does is not genuine.  The asset
+   and network are at the receiver's discretion among those x402
+   supports.
+
+6.2.1.  Payment by the Sending Service
+
+   A sending service declares support for this extension by
+   publishing a payment key in DNS at its MTA domain (for example,
+   under "_econfri", for HTTP Message Signatures [RFC9421]).  For
+   a token whose MTA domain publishes such a key, the endpoint
+   MUST accept payment only in a POST signed with that key, and
+   MUST NOT offer a person a way to pay directly.  A person
+   following the link from a bounce is told that the payment can
+   only be made through the service that sent the message.
+
+   Before it presents a challenge to its user, a sending service
+   that has published a key MUST match the challenge to a message
+   it sent for that user: it recomputes the token from the queued
+   or sent message (Section 7.4).  It MUST NOT present a challenge
+   it cannot match, which includes every challenge in backscatter
+   and every forged one.  It presents the challenge in its own
+   interface, next to the message, and pays only after its user
+   confirms (Section 11.7).
+
+6.2.2.  Direct Payment (Transitional)
+
+   For a token whose MTA domain does not publish a payment key,
+   the endpoint MAY let a person pay directly from the link in
+   the bounce message.  This lets early deployments work before
+   sending services support the extension.  A direct-payment
+   page:
+
+   -  MUST be served from the recipient's domain (Section 6.1);
+   -  MUST show the recipient address, the time the message was
+      received, the price and the token's expiry, so that the
+      person can recognize a message they actually sent;
+   -  MUST NOT exceed ECONFRI-MAX-PRICE (Section 11.6);
+   -  MUST accept payment only by x402 from the person's own
+      wallet, which shows the payee and the amount and applies
+      its own limits (Section 6.2).
+
+   Direct payment ends for each sending service when it publishes
+   a payment key (Section 6.2.1).  It is part of this Experimental
+   specification only, to let early deployments work; a later
+   revision is expected to remove it (Section 11.8).
 
    The specific payment mechanisms (cryptocurrency, card payment,
    ACH, Lightning Network, etc.) are out of scope for this
@@ -387,13 +455,20 @@ Table of Contents
    The token SHOULD be generated as a cryptographic hash of the
    binding tuple:
 
-      token = SHA-256(mta_domain || "||" || mail_from || "||"
+      token = SHA-256(mta_domain || "|" || mail_from || "|"
               || rcpt_to)
+
+   where "||" denotes concatenation.  None of the three fields can
+   contain "|" (it is not valid in a domain name, and a receiving
+   MTA MUST NOT issue a challenge for an address containing it),
+   so the encoding is unambiguous.
 
    This makes the token deterministic for a given tuple, allowing
    the receiving MTA to regenerate it for verification without
    storing the token value itself (only the hash need be stored
-   in the database).
+   in the database).  It also lets the sending MTA recompute the
+   token from a message in its own queue, and so confirm that a
+   challenge is for mail it actually sent (Section 11.7).
 
 
 8.  Enhanced Status Codes
@@ -497,7 +572,8 @@ Table of Contents
    -  After the MTA's retry limit is reached, a bounce is
       generated to the sender
    -  A human reading the bounce message can follow the
-      challenge URI manually
+      challenge URI and, while their sending service does not
+      support this extension, pay directly (Section 6.2.2)
 
    This degraded mode is intentional.  The system is designed to
    work without universal adoption.
@@ -566,6 +642,142 @@ Table of Contents
    parties without explicit consent.  The challenge URI SHOULD
    NOT embed the recipient address in plaintext.
 
+11.6.  Payment-Request Fraud
+
+   Requests for small payments are an established fraud lure
+   (for example, text messages claiming unpaid road tolls), and
+   forged delivery-failure notices are a common phishing pretext.
+   An attacker does not need ECONFRI to send "your message was
+   rejected; pay to deliver it".  The risk is that ECONFRI makes
+   such a request look normal.  The following rules make every
+   genuine challenge distinguishable from a forged one:
+
+   (a)  A receiving MTA MUST NOT send a payment request as an
+        email message: no auto-reply, no notification, and no
+        delivery status notification of its own.  A challenge
+        exists only in the SMTP reply to a transaction the
+        sending MTA initiated.  Any email message presenting
+        itself as an ECONFRI payment request from a receiving
+        domain is therefore not genuine.
+
+   (b)  A receiving MTA MUST NOT ask a recipient to pay for mail
+        addressed to them.  Payment is only ever requested of the
+        sender.
+
+   (c)  A receiving MTA MUST NOT issue a challenge unless the
+        envelope sender is authenticated: SPF [RFC7208] passes for
+        the MAIL FROM domain, and the message carries a valid DKIM
+        signature from a domain in the MAIL FROM domain's
+        organization.  SPF alone is not enough, because it can
+        pass for anyone on shared infrastructure the domain's SPF
+        record authorizes.  Otherwise the challenge would be
+        carried in a bounce to whatever return path the client
+        supplied, turning the receiver into a source of genuine
+        payment requests sent to bystanders.  Such messages
+        receive the 4.7.31 response instead.
+
+   (d)  The challenge URI host MUST be within the recipient's
+        domain (Section 6.1), so a request pointing anywhere else
+        is not genuine.
+
+   (e)  A challenge MUST NOT exceed ECONFRI-MAX-PRICE, defined as
+        1 USD or its equivalent at the time of the challenge.  A
+        payer MUST refuse a larger challenge.  A request for more
+        than this is not genuine.
+
+11.7.  Payer Requirements
+
+   An agent that pays challenges automatically (an MTA, a mail
+   provider, or a wallet) MUST:
+
+   -  pay only challenges it received in an SMTP reply to its own
+      transaction, or found in a delivery status notification it
+      generated itself, and never a challenge found in the
+      content of an inbound message;
+
+   -  recompute the token from the queued message (Section 7.4)
+      and refuse a challenge whose token does not match;
+
+   -  apply the checks in Section 11.6 (d) and (e).
+
+   It SHOULD enforce per-recipient-domain and per-period spending
+   limits, SHOULD ask a person before paying a recipient domain
+   for the first time, and MUST NOT pay automatically for
+   auto-generated mail (Auto-Submitted [RFC3834] other than "no",
+   delivery status notifications, and list traffic).  Providers
+   SHOULD present a challenge to their user in their own
+   interface rather than as a bare link in a bounce.
+
+   A sending service that has published a payment key (Section
+   6.2.1) MUST obtain its user's confirmation in its own
+   interface before paying a challenge for that user's message,
+   except where the user has configured automatic payment within
+   limits.  For that service's users, the service's interface,
+   not a link in a message, is the only place to pay.
+
+11.8.  Toll Receivers and Bounce Amplification
+
+   A receiving domain sets its own prices.  A malicious operator,
+   or an attacker who has taken over a legitimate domain's
+   configuration, can place every sender in the challenge band.
+   Every message sent to that domain then produces a genuine,
+   authenticated bounce from the sender's own provider, carrying
+   a payment request whose URI passes the check in Section 6.1.
+   If the domain is widely written to (a published support
+   address, a sign-up flow, a compromised popular domain), this
+   becomes large-scale payment solicitation delivered through
+   legitimate mail systems.
+
+   The price ceiling bounds the loss per message, and the payer
+   requirements in Section 11.7 bound it per user.  In addition:
+
+   -  A receiving MTA SHOULD NOT challenge a sender that passes
+      DMARC [RFC7489] and of which it holds no negative history.
+      An honest receiver can always meet this, so a provider
+      that sees authenticated first contacts being challenged
+      has evidence of a toll receiver.
+
+   -  Sending providers SHOULD track the share of their users'
+      authenticated mail that each receiving domain challenges,
+      and SHOULD stop presenting, or warn about, challenges from
+      domains whose rate is anomalous.
+
+   -  Receiving operators SHOULD monitor their own challenge rate
+      and alert on sudden changes, which may indicate a
+      compromised configuration.
+
+   A modelling study of these attacks (forged notices, toll
+   receivers with organic and spoofed traffic, honest receivers
+   abused for backscatter, and reputation poisoning) found that
+   receiver-side rules (Sections 4.4 and 11.6) remove the attacks
+   that use honest receivers, but only payment through the sending
+   service's own interface (Sections 6.2.1 and 11.7) removes the
+   advantage a toll receiver gains from genuine bounces.
+
+   The study cannot predict adoption, so the deployment guidance
+   does not depend on it.  The added risk comes from a genuine
+   flow that teaches people to enter payment details on a page
+   reached from a bounce, and from bounces that no one checks
+   against sent mail.  Accordingly:
+
+   -  No ECONFRI payment, direct or by a sending service, uses
+      card or bank rails or collects card details (Section 6.2).
+      All payment is an x402 token exchange from a wallet, at
+      every stage.
+
+   -  The sending-service side (Section 6.2.1) SHOULD be
+      implemented and available before this extension is
+      promoted for wide receiver deployment.
+
+   -  Sending services SHOULD publish a payment key and match
+      challenges to sent mail as soon as challenges appear in
+      their users' bounces.
+
+   -  Implementations SHOULD stop offering direct payment if
+      forged ECONFRI payment requests are observed in use.
+
+   Measured validation is future work.
+
 
 12.  IANA Considerations
 
@@ -611,12 +823,19 @@ Table of Contents
    [RFC3463]  Vaudreuil, G., "Enhanced Mail System Status Codes",
               RFC 3463, DOI 10.17487/RFC3463, January 2003.
 
+   [RFC3834]  Moore, K., "Recommendations for Automatic Responses to
+              Electronic Mail", RFC 3834, DOI 10.17487/RFC3834, August 2004.
+
    [RFC5248]  Hansen, T. and J. Klensin, "A Registry for SMTP
               Enhanced Mail System Status Codes", BCP 138,
               RFC 5248, DOI 10.17487/RFC5248, June 2008.
 
    [RFC5321]  Klensin, J., "Simple Mail Transfer Protocol",
               RFC 5321, DOI 10.17487/RFC5321, October 2008.
+
+   [RFC7208]  Kitterman, S., "Sender Policy Framework (SPF) for
+              Authorizing Use of Domains in Email, Version 1",
+              RFC 7208, DOI 10.17487/RFC7208, April 2014.
 
    [RFC8174]  Leiba, B., "Ambiguity of Uppercase vs Lowercase in
               RFC 2119 Key Words", BCP 14, RFC 8174,
@@ -645,10 +864,6 @@ Table of Contents
               STD 76, RFC 6376, DOI 10.17487/RFC6376,
               September 2011.
 
-   [RFC7208]  Kitterman, S., "Sender Policy Framework (SPF) for
-              Authorizing Use of Domains in Email, Version 1",
-              RFC 7208, DOI 10.17487/RFC7208, April 2014.
-
    [RFC7489]  Kucherawy, M. and E. Zwicky, "Domain-based Message
               Authentication, Reporting, and Conformance (DMARC)",
               RFC 7489, DOI 10.17487/RFC7489, March 2015.
@@ -661,6 +876,13 @@ Table of Contents
    [RFC9110]  Fielding, R., Ed., Nottingham, M., Ed., and
               J. Reschke, Ed., "HTTP Semantics", STD 97,
               RFC 9110, DOI 10.17487/RFC9110, June 2022.
+
+   [RFC9421]  Backman, A., Ed., Richer, J., Ed., and M. Sporny,
+              "HTTP Message Signatures", RFC 9421,
+              DOI 10.17487/RFC9421, February 2024.
+
+   [X402]     x402 Foundation, "x402: An open protocol for internet-
+              native payments", <https://www.x402.org/>.
 
    [HASHCASH] Back, A., "Hashcash - A Denial of Service
               Counter-Measure", August 2002,
@@ -684,14 +906,14 @@ Appendix A.  Example Sessions
 A.1.  Unknown Sender (Accepted)
 
       S: 220 mx.example.com ESMTP cloud-smtp
-      C: EHLO mail.sender.com
+      C: EHLO mail.sender.example
       S: 250-mx.example.com
       S: 250-ECONFRI threshold=50 floor=5
       S: 250-SIZE 52428800
       S: 250-8BITMIME
       S: 250-ENHANCEDSTATUSCODES
       S: 250 STARTTLS
-      C: MAIL FROM:<user@sender.com>
+      C: MAIL FROM:<user@sender.example>
       S: 250 2.1.0 OK
       C: RCPT TO:<alice@example.com>
       S: 250 2.1.5 OK
@@ -795,6 +1017,6 @@ Author's Address
    Daniel Bryar
    Independent
 
-   Email: dan@bryar.au
+   Email: dbryar@gmail.com
    URI:   https://github.com/dbryar/cloud-smtp
 ```

@@ -26,7 +26,7 @@ The source doc named both a D1 database and an R2 bucket `MAIL` inside the same 
 | `edge-mail-feedback` | Queue | `FEEDBACK_QUEUE` | outcomes and client events |
 | `Token` | Durable Object class in `pay` | `TOKEN` | per-token state, atomic pay-and-consume |
 | rate limiters | Rate Limiting | `IP_LIMITER`, `SENDER_LIMITER` | 100 per 60 s per IP (as today); per-sender limit TBD |
-| send_email | Email binding | `CHALLENGE_MAIL` | 402 replies via `reply()`, if challenge-flow keeps them |
+| ~~send_email~~ | ~~Email binding~~ | ~~`CHALLENGE_MAIL`~~ | Removed 2026-12-06: the filter never sends payment requests by email ([challenge-flow abuse](../challenge-flow/abuse.md)) |
 
 ### Bindings per Worker
 

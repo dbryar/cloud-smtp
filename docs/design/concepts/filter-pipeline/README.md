@@ -1,6 +1,6 @@
 # filter-pipeline
 
-**Level**: 🛣️ Highway · **Complexity**: 🟧 Complex · **Status**: 🟠 Evolving (Round 1) · **Phase**: 3
+**Level**: 🛣️ Highway · **Complexity**: 🟧 Complex · **Status**: 🟡 Stable (Round 3, built) · **Phase**: 3
 **Last Updated**: 2026-12-06
 
 ## TL;DR
@@ -30,8 +30,38 @@ One `#[event(email)]` call runs cheap header checks first and reads the body onl
 - **Triplet:** `(sender identity, envelope from, rcpt)`. The sender identity is the DMARC-aligned domain when DMARC passes. Big senders such as Gmail retry from a different IP, so the IP is no use there. Without DMARC, the identity is the client network: the `/24` for IPv4, the `/64` for IPv6.
 - **Timings (config, `config:v1`):** retries are accepted from 1 min after the first attempt until 24 h after it. A passed triplet is remembered for 35 days and refreshed on each delivery.
 - **Store:** `CACHE` KV with TTLs. One key per triplet holds `first_seen`; on a pass it is rewritten as `passed`. KV is eventually consistent, so a retry that lands at another location within about 60 s may be greylisted a second time. That's harmless.
-- **Order with the 402 gate:** the greylist runs before scoring. A retry that passes the greylist then goes through the gate as normal, so a DMARC-pass sender scoring 5 to under 50 gets the option D path (another temporary failure plus the `reply()` with the pay link).
+- **Order with the 402 gate:** the greylist runs before scoring. A retry that passes the greylist then goes through the gate as normal, so a sender scoring 5 to under 50 gets the 402 reject (option C), provided SPF passed for the envelope sender. No payment request is ever sent by email ([challenge-flow abuse](../challenge-flow/abuse.md)).
 - **Shadow mode:** log only, never throw.
+
+## As built (phase 3, 2026-12-06)
+
+Pure decisions live in `crates/core` (`config`, `greylist`, `verdict`, `feedback`, `lists`); I/O in `crates/filter` (`pipeline`, `store`, `spamhaus`, `challenge`, `deliver`).
+
+```mermaid
+flowchart TD
+    A[Email in] --> B{Domain row?}
+    B -- no --> R[Generic reject]
+    B -- yes --> C[Parse, auth, identity, token]
+    C --> D[Rate limits, D1 reputation and lists]
+    D --> E{early: recipient, rate limit, greylist}
+    E -- unknown recipient --> R
+    E -- limited or greylisted --> T[Throw: 421, sender retries]
+    E -- pass --> F[Spamhaus, trust, phishing, rules]
+    F --> G{decide}
+    G -- deliver --> H[Forward or stage for API]
+    G -- reject --> R
+    G -- challenge, SPF pass --> J[Hold copy in R2, 402 reject]
+    G -- challenge, no SPF pass --> R
+    H --> K[Outcome to FEEDBACK_QUEUE]
+    R --> K
+```
+
+- **Shadow vs enforce** is per domain (`domains.filter_mode`, new domains start in shadow). Shadow always delivers and adds `X-Edge-Mail-Shadow` with the would-be verdict; if the analysis itself fails, it still delivers. Enforce throws on any internal error, so mail is retried, never lost.
+- **Known sender** (skips the greylist): any of sender, domain or composite score rows, or an allow-list entry.
+- **Feedback** is consumed by the filter itself with `max_concurrency = 1`. The event row and the score writes are one D1 batch, and an event already recorded (message, recipient, outcome) is skipped. Shadow mode records the would-be outcome with source `shadow`.
+- **Config** is `config:v1` in `CONFIG` KV (`crates/core/src/config.rs`); absent means defaults, a typo is logged and falls back to defaults.
+- **Body checks** (links, attachments) run on messages up to 1 MiB; larger ones are scored on headers only.
+- **Not yet**: paid-token check (phase 5, the `Token` Durable Object), DKIM key fingerprint, rule `hit_count` updates, the API-mode consumer (storage project).
 
 ## Risks
 - CPU limit on large bodies: parse headers in the handler, and stream the body only when rules need it.

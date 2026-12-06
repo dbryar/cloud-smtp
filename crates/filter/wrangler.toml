@@ -12,7 +12,6 @@ command = "cargo install -q worker-build@^0.9 && worker-build --release"
 [vars]
 # 402 link host per recipient domain ({domain} = the recipient's domain); see pay/wrangler.toml.
 PAY_LINK_TEMPLATE = "https://pay.{domain}"
-SPIKE_MODE = "true"   # phase 1 spike; remove before shadow mode
 
 [[d1_databases]]
 binding = "REP_DB"
@@ -46,6 +45,15 @@ queue = "edge-mail-deliver"
 binding = "FEEDBACK_QUEUE"
 queue = "edge-mail-feedback"
 
+# This Worker also applies the feedback to reputation. One batch at a time, so the
+# read-then-write score update can't race (store::apply_feedback).
+[[queues.consumers]]
+queue = "edge-mail-feedback"
+max_batch_size = 25
+max_batch_timeout = 5
+max_retries = 5
+max_concurrency = 1
+
 [[durable_objects.bindings]]
 name = "TOKEN"
 class_name = "Token"
@@ -61,13 +69,11 @@ name = "SENDER_LIMITER"
 namespace_id = "1002"
 simple = { limit = 100, period = 60 }
 
-[[send_email]]
-name = "CHALLENGE_MAIL"
-
 [triggers]
 crons = ["17 3 * * 1", "*/15 * * * *"] # weekly compaction; held-mail and token expiry
 
 [observability]
 enabled = true
 
+# Operator config: JSON under `config:v1` in CONFIG (crates/core/src/config.rs); absent = defaults.
 # Secrets (wrangler secret put): SPAMHAUS_DQS_KEY, DELIVERY_API_TOKEN

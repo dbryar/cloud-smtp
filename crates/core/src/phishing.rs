@@ -143,6 +143,83 @@ pub fn check(msg: &Message<'_>, protected: &[&str], cfg: &PhishingConfig) -> Vec
     out
 }
 
+/// `(visible text, href)` for each `<a href>` in an HTML body, at most `limit` links.
+///
+/// A tolerant scan, not an HTML parser: enough to compare link text with its target.
+pub fn links_from_html(html: &str, limit: usize) -> Vec<(String, String)> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while out.len() < limit {
+        let Some(start) = lower[pos..].find("<a").map(|i| pos + i) else {
+            break;
+        };
+        let after = start + 2;
+        // `<abbr>`, `<area>` and the like aren't links.
+        if !lower[after..].starts_with(|c: char| c.is_ascii_whitespace()) {
+            pos = after;
+            continue;
+        }
+        let Some(tag_end) = lower[after..].find('>').map(|i| after + i) else {
+            break;
+        };
+        let close = lower[tag_end..]
+            .find("</a")
+            .map_or(lower.len(), |i| tag_end + i);
+        if let Some(href) = attr(&html[after..tag_end], &lower[after..tag_end], "href") {
+            let text = strip_tags(&html[tag_end + 1..close]);
+            out.push((text, href));
+        }
+        pos = close.max(tag_end + 1);
+    }
+    out
+}
+
+fn attr(tag: &str, lower: &str, name: &str) -> Option<String> {
+    let mut from = 0;
+    loop {
+        let i = lower[from..].find(name).map(|i| from + i)?;
+        let rest = lower[i + name.len()..].trim_start();
+        let preceded = i == 0 || lower.as_bytes()[i - 1].is_ascii_whitespace();
+        if preceded && rest.starts_with('=') {
+            let off = tag.len() - rest.len() + 1;
+            let v = tag[off..].trim_start();
+            let value = match v.chars().next() {
+                Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or_default(),
+                _ => v
+                    .split(|c: char| c.is_ascii_whitespace())
+                    .next()
+                    .unwrap_or_default(),
+            };
+            return Some(decode_entities(value.trim()));
+        }
+        from = i + name.len();
+    }
+}
+
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    decode_entities(&out.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn decode_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+}
+
 /// The trust score after the findings. Never below 0.
 pub fn apply(score: f64, findings: &[Finding]) -> f64 {
     crate::reputation::clamp(score - findings.iter().map(|f| f.penalty).sum::<f64>())
@@ -285,6 +362,27 @@ mod tests {
     use super::*;
 
     const PROTECTED: &[&str] = &["paypal.com", "nexustech.com.au"];
+
+    #[test]
+    fn links_are_pulled_from_html() {
+        let html = r#"<p>Hi <A HREF="https://evil.example/login?a=1&amp;b=2" class=x>
+            <b>www.paypal.com</b></a> and <a class='y' href='https://paypal.com/'>PayPal</a>
+            <abbr title="x">no</abbr> <a name="anchor">no href</a> <a href=http://bare.example>bare</a>"#;
+        let links = links_from_html(html, 10);
+        assert_eq!(
+            links,
+            vec![
+                (
+                    "www.paypal.com".to_string(),
+                    "https://evil.example/login?a=1&b=2".to_string()
+                ),
+                ("PayPal".to_string(), "https://paypal.com/".to_string()),
+                ("bare".to_string(), "http://bare.example".to_string()),
+            ]
+        );
+        assert_eq!(links_from_html(html, 1).len(), 1);
+        assert!(links_from_html("<a href", 5).is_empty());
+    }
 
     fn kinds(msg: &Message<'_>) -> Vec<Kind> {
         check(msg, PROTECTED, &PhishingConfig::default())

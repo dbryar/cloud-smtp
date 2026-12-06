@@ -2,7 +2,7 @@
 
 **A whitepaper on reputation-gated micropayments as a structural solution to email spam**
 
-Daniel Bryar, February 2026
+Daniel Bryar, December 2026
 
 ---
 
@@ -116,44 +116,35 @@ Every prior attempt at economic friction for email has failed for one of three r
 
 5. **Payment flows to the recipient's domain.** The MX operator receives the payment directly. There is no intermediary, no certification authority, no centralized toll booth.
 
-6. **Each domain is sovereign.** The receiving domain chooses its own threshold, reject floor, cost parameters, and payment methods. There is no requirement for global coordination.
+6. **Each domain is sovereign.** The receiving domain chooses its own threshold, reject floor, cost parameters, and which x402 assets and networks it accepts. Payment is always an x402 token exchange from a wallet, never a card. There is no requirement for global coordination.
 
 ### 3.2 The Protocol Flow
 
-```
-Sender MTA                              Receiving MX
-    |                                        |
-    |--- EHLO mail.sender.com ------------->|
-    |<-- 250 OK (ECONFRI advertised) -------|
-    |--- MAIL FROM:<user@sender.com> ------>|
-    |<-- 250 OK ----------------------------|
-    |--- RCPT TO:<user@receiver.com> ------>|
-    |                                        |
-    |    [MX looks up composite reputation   |
-    |     for (sender domain, MTA domain)]   |
-    |                                        |
-    |    Case A: score >= 50                 |
-    |<-- 250 OK ----------------------------|
-    |--- DATA ... ------------------------->|
-    |<-- 250 OK ----------------------------|
-    |                                        |
-    |    Case B: 5 <= score < 50             |
-    |<-- 450 4.7.1 Sender verification      |
-    |    required; visit                     |
-    |    https://mx.receiver.com/pay?t=xxx  |
-    |                                        |
-    |    [Sender or human visits URL,        |
-    |     pays $cost, receives token]        |
-    |                                        |
-    |--- RCPT TO:<user@receiver.com> ------>|
-    |<-- 250 OK (token consumed) ---------- |
-    |--- DATA ... ------------------------->|
-    |<-- 250 OK ----------------------------|
-    |                                        |
-    |    Case C: score < 5                   |
-    |<-- 450 4.7.1 Sender verification      |
-    |    required                            |
-    |    [No URL -- cost prohibitive]        |
+```mermaid
+sequenceDiagram
+    participant S as Sender MTA
+    participant R as Receiving MX
+    S->>R: EHLO mail.sender.example
+    R-->>S: 250 OK (ECONFRI advertised)
+    S->>R: MAIL FROM:<user@sender.example>
+    R-->>S: 250 OK
+    S->>R: RCPT TO:<user@receiver.example>
+    Note over R: Look up composite reputation<br/>(sender domain, MTA domain)
+    alt Case A: score >= 50
+        R-->>S: 250 OK
+        S->>R: DATA ...
+        R-->>S: 250 OK
+    else Case B: 5 <= score < 50
+        R-->>S: 450 4.7.1 Sender verification required;<br/>visit https://mx.receiver.example/pay?t=xxx
+        Note over S: Sender or a person visits the URL,<br/>pays the price, receives a token
+        S->>R: RCPT TO:<user@receiver.example> (retry)
+        R-->>S: 250 OK (token consumed)
+        S->>R: DATA ...
+        R-->>S: 250 OK
+    else Case C: score < 5
+        R-->>S: 450 4.7.1 Sender verification required
+        Note over R: No URL: cost prohibitive
+    end
 ```
 
 ### 3.3 Why This Cannot Be Amortized
@@ -295,17 +286,27 @@ Email Routing decides after DATA rather than at RCPT TO, so the reference implem
 
 ## 7. Deployment Path
 
-### 7.1 Phase 1: Single-Domain Deployment
+How fast domains and mail providers adopt ECONFRI can't be predicted, so the path is designed to be safe at any speed. It must not create yet another channel for fraud along the way (Section 8 and the abuse model in the repository).
 
-Any domain can deploy cloud-smtp today, behind Cloudflare Email Routing or as its own MX. No coordination with other domains is required. The domain immediately benefits from reputation-gated ingress control. This is the minimum viable deployment.
+### 7.1 Stage 0: Pilots
 
-### 7.2 Phase 2: Reputation Federation (Future)
+Any domain can deploy cloud-smtp today, behind Cloudflare Email Routing or as its own MX, with no coordination. Challenged senders see the 402 in their bounce with a link on the recipient's domain, and can pay from their own wallet by x402. There are no card payments at any stage, so a page that asks for a card is fake. Receivers issue a challenge only to senders authenticated by SPF and the domain's own DKIM, and charge at most $1.
 
-Domains that deploy cloud-smtp could optionally share reputation signals, creating a distributed reputation network without a centralized authority. A sender with good reputation at one domain could carry that reputation to others. The protocol for this is not yet specified but the data model supports it (composite scores keyed on MTA domain + sender domain).
+### 7.2 Stage 1: The Sender Side
 
-### 7.3 Phase 3: IETF Standardization
+Before ECONFRI is promoted for wide deployment, the sending side is built into at least one open-source MTA or mail provider. That side publishes a payment key, matches each bounce to a message it actually sent, and shows the request in its own interface. Receivers should not be pushed ahead of sender-side support.
 
-An Internet-Draft proposing an SMTP extension keyword (`ECONFRI`) for advertising economic ingress control capability accompanies this whitepaper. Standardization would enable MTA software to programmatically detect and interact with payment gates, rather than relying on human parsing of rejection text URLs.
+### 7.3 Stage 2: Wider Deployment
+
+Each mail provider switches its users to matched payment when it publishes its key. From then on, a pay page for that provider's mail is fake by definition. The switch happens provider by provider, not on a global date.
+
+### 7.4 Stage 3: Standardization
+
+An Internet-Draft proposing the `ECONFRI` SMTP extension accompanies this whitepaper. Direct payment from a bounce link belongs only to that Experimental draft, and a later revision removes it. Forged ECONFRI-style lures appearing in the wild would bring that forward.
+
+### 7.5 Reputation Federation (Future)
+
+Domains could optionally share reputation signals, creating a distributed reputation network without a central authority. The protocol for this is not yet specified, but the data model supports it (composite scores keyed on MTA domain + sender domain).
 
 ---
 
@@ -330,6 +331,19 @@ Mailing lists send to opted-in subscribers who engage. Their reputation stays ab
 ### "This breaks SMTP universality."
 
 SMTP universality was already broken. Major providers reject email based on IP reputation, DNSBL presence, content heuristics, and proprietary sender scores. Google alone blocks billions of messages per day based on opaque criteria. This system makes the criteria transparent and the remedy actionable: pay the stated cost and your message will be evaluated on its merits.
+
+### "Scammers will send fake 'pay to deliver your email' notices."
+
+They already send fake bounces, and small-payment lures work: the FBI logged more than 60,000 complaints in 2024 about texts demanding a few dollars in "unpaid tolls". ECONFRI doesn't create that channel, but it could make the lure look normal, so the protocol is built to keep every genuine request distinguishable from a forged one:
+
+- **A receiver never emails a payment request.** The challenge exists only in the SMTP reply to the sender's own mail server. Any email claiming to be an ECONFRI bill is fake.
+- **Recipients never pay.** "A message for you is held pending a fee" is always fraud.
+- **Challenges go only to authenticated senders.** The receiver needs SPF and the sending domain's own DKIM signature. SPF alone can pass for anyone on shared infrastructure, so this stops a forged return address from receiving a real payment request. The same rule stops spoofers from dragging a domain's reputation down.
+- **Payment moves into your own email provider.** In the early days, the bounce carries a link on the domain you wrote to, and you can pay there from your own wallet by x402. ECONFRI never takes cards, so a page asking for a card number is always fake. Once your provider supports ECONFRI, it matches the bounce to a message you actually sent and shows the request in its own interface; from then on, a page asking you to pay for that provider's mail is fake. Backscatter and forged notices never match a sent message, so a supporting provider never shows them as payable.
+- **There is a hard ceiling of $1.** A request for more is fake by definition.
+- **A paying agent recomputes the token** from the message in its own queue. It pays only for mail it actually sent, never for a request that arrived as an email.
+
+A harder case is a toll receiver: a domain, malicious or hijacked, that challenges everyone, so that real bounces from real providers carry its payment requests. We modelled it alongside forged notices, spoofed backscatter and reputation poisoning. If paying from a bounce link became a habit, a toll domain's page would be the expected place to pay, and it could harvest around 200,000 cards per million messages. Two rules remove that at every stage of adoption: the genuine flow never asks anyone to type a card number into a page (early on, you pay from your own wallet), and once your provider supports ECONFRI it shows only requests it has matched to mail you sent. With both in place, the excess over today's fraud falls to roughly 10,000, from people clicking out of habit. The $1 ceiling and payers' spending limits bound what a toll domain can collect. Measured validation is ongoing.
 
 ---
 
