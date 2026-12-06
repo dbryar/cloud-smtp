@@ -88,6 +88,7 @@ struct SpikeReport<'a> {
     r2_put: String,
     queue_send: String,
     rate_limit: String,
+    spamhaus: Vec<String>,
     mta_domain: String,
     reason_len: usize,
 }
@@ -175,6 +176,20 @@ async fn run_spike(message: &ForwardableEmailMessage, env: &Env) -> String {
         Err(e) => format!("no binding: {e}"),
     };
 
+    // Spamhaus DQS over HTTPS: the client IP and sender domain, plus two listed test points
+    // as a control (127.0.0.2 in ZEN, dbltest.com in DBL).
+    let mut spamhaus = Vec::new();
+    let ip = trusted.as_ref().and_then(|t| t.remote_ip.clone());
+    let lookups = [
+        ip.map(|ip| format!("ZEN/{ip}")),
+        Some(format!("DBL/{mta_domain}")),
+        Some("ZEN/127.0.0.2".to_string()),
+        Some("DBL/dbltest.com".to_string()),
+    ];
+    for path in lookups.into_iter().flatten() {
+        spamhaus.push(format!("{path} -> {}", spamhaus_lookup(env, &path).await));
+    }
+
     let reason = challenge_reason(env, &token, &to);
     let report = SpikeReport {
         from: from.clone(),
@@ -190,6 +205,7 @@ async fn run_spike(message: &ForwardableEmailMessage, env: &Env) -> String {
         r2_put,
         queue_send,
         rate_limit,
+        spamhaus,
         mta_domain,
         reason_len: reason.len(),
     };
@@ -198,6 +214,34 @@ async fn run_spike(message: &ForwardableEmailMessage, env: &Env) -> String {
         serde_json::to_string(&report).unwrap_or_default()
     );
     reason
+}
+
+/// One Spamhaus DQS HTTPS lookup: `200` with return codes means listed, `404` means not.
+async fn spamhaus_lookup(env: &Env, path: &str) -> String {
+    let Ok(key) = env.secret("SPAMHAUS_DQS_KEY").map(|k| k.to_string()) else {
+        return "no SPAMHAUS_DQS_KEY secret".into();
+    };
+    let start = Date::now().as_millis();
+    let headers = worker::Headers::new();
+    if let Err(e) = headers.set("Authorization", &format!("Bearer {key}")) {
+        return format!("err {e}");
+    }
+    let mut init = worker::RequestInit::new();
+    init.with_headers(headers);
+    let url = format!("https://apibl.spamhaus.net/lookup/v1/{path}");
+    let req = match worker::Request::new_with_init(&url, &init) {
+        Ok(r) => r,
+        Err(e) => return format!("err {e}"),
+    };
+    match worker::Fetch::Request(req).send().await {
+        Ok(mut resp) => {
+            let status = resp.status_code();
+            let body = resp.text().await.unwrap_or_default();
+            let ms = Date::now().as_millis() - start;
+            format!("{status} {} ({ms} ms)", body.trim())
+        }
+        Err(e) => format!("err {e}"),
+    }
 }
 
 /// The structured 402 the design proposes, optionally padded to `len<N>` characters.

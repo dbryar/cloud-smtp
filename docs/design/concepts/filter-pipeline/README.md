@@ -11,7 +11,7 @@ One `#[event(email)]` call runs cheap header checks first and reads the body onl
 
 1. **Cloudflare first** (free): RBL-listed IPs, DMARC policy failures, and mail passing neither SPF nor DKIM are rejected before the Worker runs.
 2. **Recipient** against `DIR_DB`. Unknown recipients get the same response as a rejected sender.
-3. **Client IP** from `smtp.remote-ip` in the *first* (trusted) Authentication-Results header. Then our own block list and extra DNSBLs over DoH, cached in `CACHE`.
+3. **Client IP** from `smtp.remote-ip` in the *first* (trusted) Authentication-Results header. Then our own block list and Spamhaus DQS over its HTTPS API (ZEN for the IP, DBL for the sender domain; `404` = clean), cached in `CACHE`. Cloudflare's own RBL check runs first, so DQS is a second opinion for what gets past it. PBL listings (`1010`/`1011`) are only a score signal, since some legitimate senders sit on PBL ranges.
 4. **Rate limit** per IP and per envelope sender (`IP_LIMITER`, `SENDER_LIMITER`).
 4a. **Greylist** new or unknown senders (see [Greylisting](#greylisting)): throw on the first attempt, so the sender gets a temporary failure, and carry on with the retry.
 5. **Auth** from the trusted Authentication-Results header; DKIM key fingerprint fetched for identity.

@@ -64,7 +64,7 @@ Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 
 | `setReject` reason reaches the sender's DSN | ✅ Cloudflare wraps it as `555 5.7.1 <reason>. <ref-id>`. Gmail kept 1,000 chars and Postfix kept 2,000, untruncated. At 4,000, Gmail still kept everything (so Cloudflare passed at least 4,000 untruncated), while Postfix cut the reply at exactly 2,048 chars including `555 5.7.1 ` (its default `line_length_limit`), dropping Cloudflare's ref-id. RFC 5321 caps reply lines at 512, so essentials stay first and short (~210 chars today) |
 | `forward()` to the legacy server | ✅ Delivered in ~12 s with our `X-` header. The sender's DKIM survives; Cloudflare applies SRS to the envelope sender, adds its own DKIM and an ARC seal (`cv=pass`). **But `forward()` does not retry a downstream 4xx**: it fails at once (`transient error (450)`), so a brief downstream hiccup must not become `setReject`. Re-run on 2026-12-06 with the legacy server's postscreen after-220 tests off: accepted on the first try, 12 s end to end |
 | Handler error → temporary failure? | ✅ **Yes (undocumented).** When the email handler throws, the sender gets a temporary failure: Gmail retried the same message 6 min later (14:42:40, 14:48:43). The reply is `421 4.3.0 Upstream error` plus a link to Cloudflare's postmaster page, with no text of ours. Gmail retries for about 2 days. This reopens challenge-flow (option D) and makes greylisting possible again |
-| Spamhaus DQS over DoH | ⏸️ Needs a DQS key |
+| Spamhaus DQS from the Worker | ✅ HTTPS API (`apibl.spamhaus.net/lookup/v1/<ZONE>/<query>`, bearer key): `200` + codes = listed (`[1002,1010,1004]` for 127.0.0.2: SBL, PBL, XBL; `[2002]` for dbltest.com), `404` = clean. IPv6 accepted. 16–73 ms per lookup from the Worker. DNS through 1.1.1.1 works too, but HTTPS is one authenticated call |
 
 ## Open Questions
 
@@ -78,7 +78,7 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 ## Recent Decisions
 - 2026-12-06 (Round 3): Greylist at the edge for new or unknown senders, using the thrown-error 4xx. The triplet is keyed on the DMARC domain, or the client /24 or /64. The legacy server's greylisting and postscreen after-220 tests get turned off. See filter-pipeline.
 - 2026-12-06 (Round 3): challenge-flow is a hybrid of C and D. DMARC pass gets a temporary failure plus one `reply()` with the 402 link, and the sender's server keeps the message. Anything else gets `setReject` with the 402 reason plus a held copy (C). C stays as a fallback switch.
-- 2026-12-06 (Round 3): Spamhaus DQS spike paused while the key activates. Use the HTTPS API (`apibl.spamhaus.net/lookup/v1/<ZONE>/<query>`, bearer key) from the Worker rather than DNS-over-HTTPS.
+- 2026-12-06 (Round 3): Spamhaus DQS spike passed once the key activated. Use the HTTPS API (`apibl.spamhaus.net/lookup/v1/<ZONE>/<query>`, bearer key) from the Worker rather than DNS-over-HTTPS.
 - 2026-12-04 (Round 2): challenge-flow option C, reject and hold, with the held copy kept at most 7 days (hard cap), 72 h by default.
 - 2026-12-04 (Round 2): Delivery chosen per domain. The goal is to move all mail hosting for many domains to the cloud and retire the self-hosted server.
 - 2026-12-04 (Round 2): Gate base price 0.0001 USD. Proposed first rail: x402 with USDC on Base (BSV ruled out as political).
