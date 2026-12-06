@@ -12,6 +12,7 @@ use edge_mail_core::greylist::{self, Check};
 use edge_mail_core::identity::Identity;
 use edge_mail_core::phishing::{self, Finding};
 use edge_mail_core::rules::{self, Action};
+use edge_mail_core::token::HoldResult;
 use edge_mail_core::trust::{self, TrustScore, UserOverride};
 use edge_mail_core::verdict::{self, RuleHit, Verdict};
 use edge_mail_core::{gate, lists};
@@ -57,6 +58,8 @@ struct Analysis {
     dmarc_pass: bool,
     message_id: String,
     token: String,
+    /// The MTA domain the token is bound to.
+    token_mta: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     user_override: Option<UserOverride>,
     known: bool,
@@ -181,22 +184,34 @@ async fn act(
         Verdict::Challenge { price_musd } => {
             let rcpt_domain = to.rsplit_once('@').map_or("", |(_, d)| d);
             let link = challenge::pay_link(env, rcpt_domain, &a.token);
-            let expires = now + cfg.hold_ttl_secs();
-            let key = challenge::hold(env, raw, &a.token, from, to, *price_musd, expires).await?;
-            message.set_reject(&challenge::reason(*price_musd, &a.token, &link));
-            Ok(format!("402 rejected, held {key}"))
+            let h = challenge::Hold {
+                token: &a.token,
+                message_id: &a.message_id,
+                mta_domain: &a.token_mta,
+                from,
+                to,
+                deliver_mode: &domain.delivery_mode,
+                deliver_to: &deliver::destination(domain, &dir.resolved, dir.via_alias),
+                price: *price_musd,
+                received_at: now,
+                expires_at: now + cfg.hold_ttl_secs(),
+            };
+            // Without the token's state the sender couldn't pay: defer, and they retry.
+            let (held, key) = match challenge::hold(env, raw, &h).await {
+                Ok(x) => x,
+                Err(e) => return tempfail(&format!("deferred (hold failed: {e})")),
+            };
+            match held {
+                // Paid and released already: a resend. Accept it and drop it.
+                HoldResult::Duplicate => Ok("duplicate of a released message, dropped".into()),
+                HoldResult::Held { total_musd, count } => {
+                    message.set_reject(&challenge::reason(total_musd, &a.token, &link));
+                    Ok(format!("402 rejected, held {key} ({count} waiting)"))
+                }
+            }
         }
         Verdict::Deliver { .. } => {
-            deliver::deliver(
-                message,
-                env,
-                domain,
-                dir,
-                raw,
-                &verdict_headers(a),
-                summary,
-            )
-            .await
+            deliver::deliver(message, env, domain, dir, raw, &verdict_headers(a), summary).await
         }
     }
 }
@@ -280,6 +295,7 @@ async fn analyse(
         dmarc_pass,
         message_id,
         token,
+        token_mta,
         user_override,
         known,
         greylist,

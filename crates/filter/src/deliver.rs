@@ -26,6 +26,20 @@ pub async fn deliver(
     }
 }
 
+/// Where forward mode sends mail for `resolved`. An alias names its destination outright;
+/// anything else goes through the domain's template (`{local}`, `{domain}`), which may
+/// also be a fixed catch-all address.
+pub fn destination(domain: &Domain, resolved: &str, via_alias: bool) -> String {
+    if via_alias {
+        return resolved.to_string();
+    }
+    let (local, dom) = resolved.rsplit_once('@').unwrap_or((resolved, ""));
+    domain
+        .delivery_target
+        .replace("{local}", local)
+        .replace("{domain}", dom)
+}
+
 /// Forwards to the domain's verified destination. `forward()` doesn't retry a downstream
 /// 4xx, so a failure is returned as an error and the caller throws (the sender retries).
 async fn forward(
@@ -35,17 +49,7 @@ async fn forward(
     via_alias: bool,
     headers: &VerdictHeaders,
 ) -> Result<String> {
-    // An alias names its destination outright; anything else goes through the domain's
-    // template (`{local}`, `{domain}`), which may also be a fixed catch-all address.
-    let dest = if via_alias {
-        resolved.to_string()
-    } else {
-        let (local, dom) = resolved.rsplit_once('@').unwrap_or((resolved, ""));
-        domain
-            .delivery_target
-            .replace("{local}", local)
-            .replace("{domain}", dom)
-    };
+    let dest = destination(domain, resolved, via_alias);
     let h = Headers::new();
     for (name, value) in headers {
         let clean: String = value.chars().filter(|c| !c.is_control()).collect();

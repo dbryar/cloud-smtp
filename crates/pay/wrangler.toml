@@ -19,7 +19,14 @@ routes = [
 command = "cargo install -q worker-build@^0.9 && worker-build --release"
 
 [vars]
-WALLET_ADDR = ""
+# x402 rail: USDC on Base Sepolia (testnet) through the public x402.org facilitator.
+# The receiving address is a testnet-only key kept outside the repo.
+X402_NETWORK = "eip155:84532"
+X402_ASSET = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
+X402_ASSET_NAME = "USDC"
+X402_ASSET_VERSION = "2"
+WALLET_ADDR = "0x4Ee77A303Cc9cd06b5193065bd0D15D66c360297"
+FACILITATOR_URL = "https://x402.org/facilitator"
 
 [[d1_databases]]
 binding = "REP_DB"
@@ -39,6 +46,21 @@ id = "55928d46282f40e78ea5618e002d4784"
 binding = "DELIVER_QUEUE"
 queue = "edge-mail-deliver"
 
+# Paid messages to release; consumed here, so a failed send is retried.
+[[queues.producers]]
+binding = "RELEASE_QUEUE"
+queue = "edge-mail-release"
+
+[[queues.consumers]]
+queue = "edge-mail-release"
+max_batch_size = 10
+max_batch_timeout = 2
+max_retries = 10
+
+# Re-sends released copies to each domain's verified destination (forward mode).
+[[send_email]]
+name = "RELEASE_MAIL"
+
 [[durable_objects.bindings]]
 name = "TOKEN"
 class_name = "Token"
@@ -50,4 +72,3 @@ new_sqlite_classes = ["Token"]
 [observability]
 enabled = true
 
-# Secrets (wrangler secret put): payment adapter keys (x402 facilitator)

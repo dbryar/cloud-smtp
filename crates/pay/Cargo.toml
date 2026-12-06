@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 worker = { workspace = true, features = ["d1", "queue"] }
+edge-mail-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen.workspace = true
