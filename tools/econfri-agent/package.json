@@ -1,0 +1,11 @@
+{
+  "name": "econfri-agent",
+  "private": true,
+  "description": "Reference ECONFRI sending agent: sends signed mail, matches 402 challenges to its own mail, pays by x402 with an RFC 9421 signature (draft 6.2.1). Testnet only.",
+  "type": "module",
+  "scripts": { "agent": "bun agent.ts" },
+  "dependencies": {
+    "mailauth": "4.8.6",
+    "viem": "2.21.0"
+  }
+}

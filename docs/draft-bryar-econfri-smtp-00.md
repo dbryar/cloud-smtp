@@ -354,14 +354,42 @@ Table of Contents
 
 6.2.1.  Payment by the Sending Service
 
-   A sending service declares support for this extension by
-   publishing a payment key in DNS at its MTA domain (for example,
-   under "_econfri", for HTTP Message Signatures [RFC9421]).  For
-   a token whose MTA domain publishes such a key, the endpoint
-   MUST accept payment only in a POST signed with that key, and
-   MUST NOT offer a person a way to pay directly.  A person
-   following the link from a bounce is told that the payment can
-   only be made through the service that sent the message.
+   A sending service declares that it pays for its own mail by
+   publishing two kinds of DNS TXT record under its MTA domain
+   (the organizational domain of the DKIM signature that
+   authenticated the message, the same domain the token is bound
+   to, Section 7.4):
+
+   Policy record, at "_econfri.<mta-domain>":
+
+      v=ECONFRI1
+
+   Key record, at "<selector>._econfri.<mta-domain>":
+
+      v=ECONFRI1; k=ed25519; p=<base64 public key>
+
+   "k" names the key type; "ed25519" [RFC8032] is the only type
+   defined here and the default.  "p" is the 32-byte public key.
+   Selectors allow keys to be rotated, as in DKIM [RFC6376].
+
+   For a token whose MTA domain publishes a policy record, the
+   endpoint MUST accept payment only in a POST signed with an
+   HTTP Message Signature [RFC9421] from one of that domain's
+   keys, and MUST NOT offer a person a way to pay directly.  The
+   signature MUST cover at least "@method", "@target-uri" and the
+   "payment-signature" field (the x402 payment), and MUST carry
+   the parameters "created", "alg" ("ed25519") and "keyid".  The
+   "keyid" is the key record's DNS name; the endpoint MUST refuse
+   a key whose name is not under "_econfri." followed by the
+   token's MTA domain, so that one service cannot pay for
+   another's mail.  The endpoint SHOULD refuse a "created" more
+   than 300 seconds from its own clock.  A person following the
+   link from a bounce is told that the payment can only be made
+   through the service that sent the message.
+
+   A domain that publishes a policy record but no usable key
+   cannot be paid for.  That is the safe failure: messages are
+   held until they expire, and no one else can pay.
 
    Before it presents a challenge to its user, a sending service
    that has published a key MUST match the challenge to a message
@@ -836,6 +864,11 @@ Table of Contents
    [RFC7208]  Kitterman, S., "Sender Policy Framework (SPF) for
               Authorizing Use of Domains in Email, Version 1",
               RFC 7208, DOI 10.17487/RFC7208, April 2014.
+
+   [RFC8032]  Josefsson, S. and I. Liusvaara, "Edwards-Curve Digital
+              Signature Algorithm (EdDSA)", RFC 8032,
+              DOI 10.17487/RFC8032, January 2017,
+              <https://www.rfc-editor.org/info/rfc8032>.
 
    [RFC8174]  Leiba, B., "Ambiguity of Uppercase vs Lowercase in
               RFC 2119 Key Words", BCP 14, RFC 8174,

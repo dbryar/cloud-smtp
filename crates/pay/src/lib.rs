@@ -13,6 +13,7 @@ mod token_do;
 
 pub use token_do::Token;
 
+use edge_mail_core::httpsig;
 use edge_mail_core::token::{self, DIRECT_CAP_MUSD, Held, Payment, SettleError, State};
 use edge_mail_core::x402::{self, Rail, Requirements};
 use release::Job;
@@ -218,17 +219,26 @@ async fn gate(req: Request, ctx: RouteContext<()>, pay_route: bool) -> Result<Re
         url.host_str().unwrap_or_default()
     );
     let offered = x402::requirements(&rail, total);
-    let service_key = econfri_key(&state.mta_domain).await;
+    let service_key = service_pays(&state.mta_domain).await;
     let signature = req.headers().get(x402::HEADER_SIGNATURE)?;
 
     if let Some(sig) = signature {
         if service_key {
-            // Draft 6.2.1: only the sending service may pay, in a request it signs (H6).
-            return json_error(
-                403,
-                "service_payment_required",
-                "The sender's mail service publishes an ECONFRI key, so only it can pay for this message.",
-            );
+            // Draft 6.2.1: only the sending service may pay, in a request it signs.
+            match verify_service(&req, &state.mta_domain, now).await {
+                Ok(keyid) => {
+                    worker::console_log!("service payment signed by {keyid}");
+                    return settle(env, &token, &state, &rail, &offered, &url, &sig, now).await;
+                }
+                Err(why) => {
+                    worker::console_log!("service payment refused for {token}: {why}");
+                    return json_error(
+                        403,
+                        "service_payment_required",
+                        "The sender's mail service handles ECONFRI payments, so only a request it signs can pay for this message.",
+                    );
+                }
+            }
         }
         if total > DIRECT_CAP_MUSD {
             return json_error(
@@ -493,38 +503,86 @@ async fn receipt(
     Ok(())
 }
 
-/// Whether the MTA domain publishes an ECONFRI payment key (`_econfri.<domain>` TXT
-/// starting `v=ECONFRI1`; the record format is provisional until H6). A lookup failure
-/// counts as no key: the direct path then stays open, as it is for every sender today.
-async fn econfri_key(mta_domain: &str) -> bool {
-    if mta_domain.is_empty()
-        || !mta_domain
+/// TXT records at `name` through DNS over HTTPS. A record split into several strings is
+/// joined. A lookup failure gives no records.
+async fn txt(name: &str) -> Vec<String> {
+    if name.is_empty()
+        || !name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
     {
-        return false;
+        return Vec::new();
     }
-    let url = format!("https://cloudflare-dns.com/dns-query?name=_econfri.{mta_domain}&type=TXT");
+    let url = format!("https://cloudflare-dns.com/dns-query?name={name}&type=TXT");
     let headers = Headers::new();
     let _ = headers.set("Accept", "application/dns-json");
     let mut init = RequestInit::new();
     init.with_headers(headers);
     let Ok(req) = Request::new_with_init(&url, &init) else {
-        return false;
+        return Vec::new();
     };
     let Ok(mut r) = Fetch::Request(req).send().await else {
-        return false;
+        return Vec::new();
     };
     let Ok(v) = r.json::<serde_json::Value>().await else {
-        return false;
+        return Vec::new();
     };
-    v["Answer"].as_array().is_some_and(|a| {
-        a.iter().any(|rr| {
-            rr["data"].as_str().is_some_and(|d| {
-                d.trim_matches('"')
-                    .to_ascii_lowercase()
-                    .starts_with("v=econfri1")
-            })
+    v["Answer"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|rr| rr["type"] == 16)
+                .filter_map(|rr| rr["data"].as_str())
+                .map(|d| {
+                    // `"part one" "part two"` → `part onepart two`
+                    d.split('"').skip(1).step_by(2).collect::<String>()
+                })
+                .collect()
         })
+        .unwrap_or_default()
+}
+
+/// Whether the MTA domain's service pays for its own mail: a policy record at
+/// `_econfri.<mta-domain>` (draft 6.2.1). A lookup failure counts as no: the direct path
+/// then stays open, as it is for every sender today.
+async fn service_pays(mta_domain: &str) -> bool {
+    txt(&format!("_econfri.{mta_domain}"))
+        .await
+        .iter()
+        .any(|r| httpsig::is_policy(r))
+}
+
+/// Verifies the sending service's RFC 9421 signature on a payment request.
+async fn verify_service(
+    req: &Request,
+    mta_domain: &str,
+    now: u64,
+) -> std::result::Result<String, String> {
+    let header = |n: &str| req.headers().get(n).ok().flatten();
+    let input = header("Signature-Input").ok_or("no Signature-Input")?;
+    let signature = header("Signature").ok_or("no Signature")?;
+    let input = httpsig::parse_input(&input).map_err(|e| format!("{e:?}"))?;
+    let keyid = httpsig::check_input(&input, mta_domain, now).map_err(|e| format!("{e:?}"))?;
+    let sig = httpsig::parse_signature(&signature, &input.label).map_err(|e| format!("{e:?}"))?;
+    let method = req.method().to_string();
+    let uri = req.url().map_err(|e| e.to_string())?.to_string();
+    let base = httpsig::signature_base(&input, |c| match c {
+        "@method" => Some(method.clone()),
+        "@target-uri" => Some(uri.clone()),
+        c if !c.starts_with('@') => header(c),
+        _ => None,
     })
+    .map_err(|e| format!("{e:?}"))?;
+    let keys: Vec<[u8; 32]> = txt(&keyid)
+        .await
+        .iter()
+        .filter_map(|r| httpsig::key_from_record(r))
+        .collect();
+    if keys.is_empty() {
+        return Err(format!("no key at {keyid}"));
+    }
+    keys.iter()
+        .find(|k| httpsig::verify(&base, &sig, k).is_ok())
+        .map(|_| keyid.clone())
+        .ok_or_else(|| "BadSignature".to_string())
 }
