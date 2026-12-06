@@ -26,7 +26,7 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
 | [proposal-validation](concepts/proposal-validation/README.md) | 3–8 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | H1–H9 with tests and pass marks, then phase 9 (release recovery, tests R1–R6). H4, H6 (re-run), H7 passed; H3 1 of 5; H5 testnet done; H1/H2 shadow period on nexustech until 2026-12-20 |
 | [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ✅ Built | x402 v2 on Base Sepolia via x402.org; Token DO; release by send_email. H4 passed (released 5.5 s after payment). Failed releases: see release-recovery |
-| [release-recovery](concepts/release-recovery/README.md) | 9 | 🔧 Plumbing | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ Design only | Rounds 8–9: consolidated; four review passes (2, 1, 1, 1 Critical, each a different interleaving, all fixed). The rule now rests on one predicate (`may_have_arrived`) and compare-and-set transitions. **Spike required before Stable:** a pure state model in core, model-checked over every interleaving and crash point |
+| [release-recovery](concepts/release-recovery/README.md) | 9 | 🔧 Plumbing | 🟧 Complex | ✅ | 🟡 Stable | 🟡 Medium | ⏸️ Design only | Model-checked (`core::recovery`): every interleaving of consumers, crashes, leases, DLQ, reconciler, refunds and operator actions keeps the rule; the checker catches the earlier Critical bugs when they're reintroduced. The settlement journal joins the model in build step 1 |
 
 Legend: 🟢 Converged (no change 2+ rounds) · 🟡 Stable · 🟠 Evolving · 🔴 Exploring · ⚠️ Conflicting.
 
@@ -81,6 +81,7 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. ~~Which domains go first in shadow mode?~~ nexustech.com.au (2026-12-06).
 
 ## Recent Decisions
+- 2026-12-07: **Release-recovery spike passed.** The per-message state machine is pure code in `core::recovery`, with an exhaustive explorer over every interleaving and crash point. It passes, and it catches the Round 9 Critical and a missing lease fence when either is reintroduced. release-recovery is 🟡 Stable; the settlement journal is added to the model in build step 1.
 - 2026-12-07 (Round 9): **Release recovery verification.** Two more review passes. Each found one Critical, each a different route that could refund a message which may already have arrived.
   - **Root-cause fix:** one predicate, `may_have_arrived` (= the sticky `possible_delivery` or `outcome_unknown`), now guards every route to a refund, inside the compare-and-set.
   - **Also fixed:**

@@ -1,6 +1,6 @@
 # release-recovery
 
-**Level**: 🔧 Plumbing · **Complexity**: 🟧 Complex · **Status**: 🟠 Evolving (Round 9: four review passes; spike required before Stable; design only, not built) · **Phase**: 9 · **Last Updated**: 2026-12-07
+**Level**: 🔧 Plumbing · **Complexity**: 🟧 Complex · **Status**: 🟡 Stable (spike passed 2026-12-07: the per-message state machine is model-checked; the rest is design, not built) · **Phase**: 9 · **Last Updated**: 2026-12-07
 
 Settlement journal, release, dead-letter queue, refunds and their risk controls for the [pay-worker](../pay-worker/README.md). Round 8 consolidated four rounds of changes (Rounds 4–7: the owner's decisions, conflicts C1–C6, Round 6 issues R6-xx) into this one design and settled its open questions. The history is in [Resolved in rounds 5–8](#resolved-in-rounds-58).
 
@@ -288,21 +288,24 @@ Triggers: a permanent release failure; a refund to `review`; a breaker trip; low
 - **Owner, 2026-12-07 (Round 7):** payment covers a quoted set; payment is reputation-neutral but attributable.
 - **Round 8 (settled in design):** journal before `/begin`, with the quoted set; `settlement_id` = keccak(network ‖ asset ‖ payer ‖ nonce); stage paid copies before settlement, stop if staging fails; a `/begin`/`/end` lock tagged with the settlement; the `sending` lease and reclaim of expired leases; `outcome_unknown` (a possible delivery goes to an operator-only review, never an automatic refund); explicit source states for `delivered`; insert-only journal with every settlement transition a CAS from `pending`; the live flow never fails a submitted payment; refund order with idempotent repair; pay risk reviews at the review cap with the float check only, never write off; refund a failed authorization executed late; scoped breakers; concentration by policy domain; facilitators settle refunds (spike passed); the refund nonce derivation; `unrefundable`; redelivery resets the deadline; the DO alarm checks for open items; block-time judgement of `validBefore`; admin routes behind Access; legacy receipts kept read-only.
 
-## Spike before Stable (Round 9)
+## Spike: the state machine, model-checked (2026-12-07)
 
-Four review passes found a new interleaving bug each time (2, then 1, then 1, then 1 Critical), each in a different route through the same state machine. The rule now rests on one predicate (`may_have_arrived`) and compare-and-set transitions, which is the right shape, but paper review has stopped being a reliable way to prove it. Before this concept is marked Stable:
+Four review passes found a new interleaving bug each time (2, then 1, then 1, then 1 Critical), so the per-message state machine was written as pure code and checked by machine instead: `crates/core/src/recovery.rs`.
 
-- Write the per-message state machine and the settlement journal transitions as pure code in `core` (no I/O): states, guards, flags, leases, the predicate.
-- Model-check it with exhaustive tests: every interleaving, up to a bounded depth, of consumer claim, send outcome (accepted, refused, timeout), lease expiry, DLQ, reconciler steps, operator redeliver and clear, refund submit and confirm, late execution of a failed authorization, and a crash between any two steps. Assert the rule on every reachable terminal state: never delivered and refunded, never paid with neither outcome, at most one refund per item, no refund while `may_have_arrived` holds except by an operator decision.
-- Whatever the model finds is fixed in this design first, then in the model.
+- **The model:** one `release_items` row (every state, both flags, leases with fencing), two consumer processes that can claim, send, record or crash at any step, send outcomes (accepted, refused, transient, timeout with or without arrival), lease expiry, the DLQ, the reconciler's lost-job step, the risk review, the refund steps, the issuer refusal, and operator redeliver and clear. Clocks (delivery deadline, refund window) advance only when no send is in flight, since a send never takes hours, and the DLQ and reconciler touch an expired lease only once its holder is gone.
+- **The check:** a breadth-first search over every reachable state (thousands, bounded at three leases and one redelivery) asserts in each one that the message is never both arrived and refunded without an operator decision, that `delivered` is never recorded for a message that didn't arrive, that a paid refund never leaves the refund path, and that no non-terminal state is stuck.
+- **Result:** the design as written passes.
+- **The checker catches real bugs:** with the Round 9 Critical put back (the refund route checking only `possible_delivery`), it fails with the shortest sequence: a timed-out send that arrived, the deadline, the reconciler's refund. With lease fencing removed, it fails with a stale holder knocking a refunded row off the refund path.
+- **Not modelled yet:** the settlement journal (`pending → finishing / failed`, staging, `/end`) and several items under one settlement. They are build step 1, and their tests extend the same explorer.
 
-This becomes build step 0 of phase 9: the same pure state machine is then what the pay Worker runs.
+This module is what phase 9 runs: each method is one compare-and-set against D1.
 
 ## Build order
 
 Phase 9, after phase 8 in the [validation plan](../proposal-validation/README.md#order). It gates production use on mainnet, not H5's single mainnet test.
 
-1. `PAY_DB`, `settlements`, staging to `paid/`, idempotent `/end`, reconciler steps 1–2. This alone closes the unknown-settlement gap.
+0. ✅ The per-message state machine, model-checked (`core::recovery`).
+1. `PAY_DB`, `settlements`, staging to `paid/`, idempotent `/end`, reconciler steps 1–2, with the settlement journal added to the model checker. This alone closes the unknown-settlement gap.
 2. `release_items`, the `sending` lease, destination re-resolution, classification, the new job shape and the legacy path.
 3. DLQ and its consumer; reconciler step 3.
 4. Refund wallet, nonce derivation, `/forget`, the refund window; reconciler steps 4–5.
