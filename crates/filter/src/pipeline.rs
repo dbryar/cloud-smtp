@@ -13,7 +13,7 @@ use edge_mail_core::identity::Identity;
 use edge_mail_core::phishing::{self, Finding};
 use edge_mail_core::rules::{self, Action};
 use edge_mail_core::trust::{self, TrustScore, UserOverride};
-use edge_mail_core::verdict::{self, RuleHit, Verdict, Via};
+use edge_mail_core::verdict::{self, RuleHit, Verdict};
 use edge_mail_core::{gate, lists};
 use mail_parser::MessageParser;
 use serde::Serialize;
@@ -187,16 +187,9 @@ async fn act(
             message.set_reject(GENERIC_REJECT);
             Ok("rejected (no token)".into())
         }
-        Verdict::Challenge { price_musd, via } => {
+        Verdict::Challenge { price_musd } => {
             let rcpt_domain = to.rsplit_once('@').map_or("", |(_, d)| d);
             let link = challenge::pay_link(env, rcpt_domain, &a.token);
-            if *via == Via::DeferAndReply {
-                match reply_once(message, env, cfg, a, to, from, *price_musd, &link).await {
-                    Ok(note) => return tempfail(&format!("402 challenge ({note})")),
-                    // No reply possible (no Message-ID, or reply() refused): fall back to C.
-                    Err(e) => worker::console_error!("reply failed, rejecting instead: {e}"),
-                }
-            }
             let expires = now + cfg.hold_ttl_secs();
             let key = challenge::hold(env, raw, &a.token, from, to, *price_musd, expires).await?;
             message.set_reject(&challenge::reason(*price_musd, &a.token, &link));
@@ -215,35 +208,6 @@ async fn act(
             .await
         }
     }
-}
-
-/// Sends the option D reply the first time a token is challenged; later retries only
-/// throw. The marker lives as long as a held copy would.
-#[allow(clippy::too_many_arguments)]
-async fn reply_once(
-    message: &ForwardableEmailMessage,
-    env: &Env,
-    cfg: &Config,
-    a: &Analysis,
-    to: &str,
-    from: &str,
-    price: gate::MicroUsd,
-    link: &str,
-) -> Result<String> {
-    let kv = env.kv("CACHE")?;
-    let marker = format!("ch:v1:{}", a.token);
-    if kv.get(&marker).text().await?.is_some() {
-        return Ok("reply already sent".into());
-    }
-    if a.message_id.starts_with("noid:") {
-        return Err(worker::Error::RustError("no Message-ID to reply to".into()));
-    }
-    challenge::send_reply(message, to, from, &a.message_id, price, &a.token, link).await?;
-    kv.put(&marker, now_secs().to_string())?
-        .expiration_ttl(cfg.hold_ttl_secs().max(60))
-        .execute()
-        .await?;
-    Ok("reply sent".into())
 }
 
 async fn analyse(
@@ -452,8 +416,7 @@ async fn analyse(
         score,
         rule,
         paid: false, // the Token Durable Object answers this in phase 5
-        dmarc_pass,
-        challenge: cfg.challenge,
+        sender_authenticated: a.auth.as_ref().and_then(|x| x.spf.as_deref()) == Some("pass"),
         cost: &cfg.cost,
     });
     a.trust = Some(trust_score);
@@ -539,11 +502,9 @@ fn label(v: &Verdict) -> String {
     match v {
         Verdict::Reject { why } => format!("reject; why={}", name(why)),
         Verdict::Defer { why } => format!("defer; why={}", name(why)),
-        Verdict::Challenge { price_musd, via } => format!(
-            "challenge; price={} USD; via={}",
-            challenge::price_str(*price_musd),
-            name(via)
-        ),
+        Verdict::Challenge { price_musd } => {
+            format!("challenge; price={} USD", challenge::price_str(*price_musd))
+        }
         Verdict::Deliver { .. } => "deliver".into(),
     }
 }

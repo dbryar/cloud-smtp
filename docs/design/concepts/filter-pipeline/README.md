@@ -30,7 +30,7 @@ One `#[event(email)]` call runs cheap header checks first and reads the body onl
 - **Triplet:** `(sender identity, envelope from, rcpt)`. The sender identity is the DMARC-aligned domain when DMARC passes. Big senders such as Gmail retry from a different IP, so the IP is no use there. Without DMARC, the identity is the client network: the `/24` for IPv4, the `/64` for IPv6.
 - **Timings (config, `config:v1`):** retries are accepted from 1 min after the first attempt until 24 h after it. A passed triplet is remembered for 35 days and refreshed on each delivery.
 - **Store:** `CACHE` KV with TTLs. One key per triplet holds `first_seen`; on a pass it is rewritten as `passed`. KV is eventually consistent, so a retry that lands at another location within about 60 s may be greylisted a second time. That's harmless.
-- **Order with the 402 gate:** the greylist runs before scoring. A retry that passes the greylist then goes through the gate as normal, so a DMARC-pass sender scoring 5 to under 50 gets the option D path (another temporary failure plus the `reply()` with the pay link).
+- **Order with the 402 gate:** the greylist runs before scoring. A retry that passes the greylist then goes through the gate as normal, so a sender scoring 5 to under 50 gets the 402 reject (option C), provided SPF passed for the envelope sender. No payment request is ever sent by email ([challenge-flow abuse](../challenge-flow/abuse.md)).
 - **Shadow mode:** log only, never throw.
 
 ## As built (phase 3, 2026-12-06)
@@ -50,8 +50,8 @@ flowchart TD
     F --> G{decide}
     G -- deliver --> H[Forward or stage for API]
     G -- reject --> R
-    G -- challenge, DMARC pass, hybrid --> I[One reply with pay link, then throw]
-    G -- challenge, otherwise --> J[Hold copy in R2, 402 reject]
+    G -- challenge, SPF pass --> J[Hold copy in R2, 402 reject]
+    G -- challenge, no SPF pass --> R
     H --> K[Outcome to FEEDBACK_QUEUE]
     R --> K
 ```

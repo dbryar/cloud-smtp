@@ -22,7 +22,7 @@ use worker::{
 #[event(email)]
 async fn email(message: ForwardableEmailMessage, env: Env, _ctx: Context) -> Result<()> {
     // An error here reaches the sender as `421 4.3.0` and they retry: that is how
-    // greylisting, option D challenges and transient failures are signalled.
+    // greylisting, rate limits and transient failures are signalled.
     pipeline::handle(&message, &env).await
 }
 

@@ -322,6 +322,19 @@ Mailing lists send to opted-in subscribers who engage. Their reputation stays ab
 
 SMTP universality was already broken. Major providers reject email based on IP reputation, DNSBL presence, content heuristics, and proprietary sender scores. Google alone blocks billions of messages per day based on opaque criteria. This system makes the criteria transparent and the remedy actionable: pay the stated cost and your message will be evaluated on its merits.
 
+### "Scammers will send fake 'pay to deliver your email' notices."
+
+They already send fake bounces, and small-payment lures work: the FBI logged more than 60,000 complaints in 2024 about texts demanding a few dollars in "unpaid tolls". ECONFRI doesn't create that channel, but it could make the lure look normal, so the protocol is built to keep every genuine request distinguishable from a forged one:
+
+- **A receiver never emails a payment request.** The challenge exists only in the SMTP reply to the sender's own mail server. Any email claiming to be an ECONFRI bill is fake.
+- **Recipients never pay.** "A message for you is held pending a fee" is always fraud.
+- **Challenges go only to authenticated senders.** The receiver checks SPF first, so a forged return address can't be used to send a real payment request to a bystander.
+- **The pay link is on the domain you wrote to.** A request pointing anywhere else is fake.
+- **There is a hard ceiling of $1.** A request for more is fake by definition.
+- **A paying agent recomputes the token** from the message in its own queue. It pays only for mail it actually sent, never for a request that arrived as an email.
+
+A harder case is a toll receiver: a domain, malicious or hijacked, that challenges everyone, so that real bounces from real providers carry its payment requests. The ceiling and payers' spending limits bound the loss. An honest receiver never challenges an authenticated first contact, which gives providers a test to spot and suppress toll domains. How well these defences hold at scale is the subject of ongoing study.
+
 ---
 
 ## 9. Conclusion

@@ -1,9 +1,12 @@
-//! The 402 challenge: the structured reject reason (option C), the reply carrying the pay
-//! link (option D), and the held copy. Design: `docs/design/concepts/challenge-flow/`.
+//! The 402 challenge: the structured reject reason and the held copy (option C).
+//!
+//! The challenge travels only in the SMTP reply to the sending server. The filter never
+//! sends a payment request by email: a genuine ECONFRI request never arrives as a
+//! message, so one that does is fraudulent. Design: `docs/design/concepts/challenge-flow/`.
 
 use edge_mail_core::gate::MicroUsd;
 use std::collections::HashMap;
-use worker::{Date, EmailMessage, Env, ForwardableEmailMessage, Result};
+use worker::{Env, Result};
 
 pub fn price_str(price: MicroUsd) -> String {
     format!("{}.{:06}", price / 1_000_000, price % 1_000_000)
@@ -27,74 +30,6 @@ pub fn reason(price: MicroUsd, token: &str, link: &str) -> String {
         "ECONFRI 402 price={} USD token={token} pay={link}",
         price_str(price)
     )
-}
-
-/// Strips CR and LF so a value can't start a new header.
-fn header_safe(v: &str) -> String {
-    v.chars().filter(|c| *c != '\r' && *c != '\n').collect()
-}
-
-/// The reply for option D. Sent once per token; the sender's server keeps retrying the
-/// original, which goes through as soon as the token is paid.
-#[allow(clippy::too_many_arguments)]
-pub async fn send_reply(
-    message: &ForwardableEmailMessage,
-    from_rcpt: &str,
-    to_sender: &str,
-    original_id: &str,
-    price: MicroUsd,
-    token: &str,
-    link: &str,
-) -> Result<()> {
-    let domain = from_rcpt.rsplit_once('@').map_or("", |(_, d)| d);
-    let id = format!(
-        "<econfri-{}-{}@{domain}>",
-        &token[..token.len().min(16)],
-        Date::now().as_millis()
-    );
-    let date = worker::js_sys::Date::new_0().to_utc_string();
-    let price = price_str(price);
-    let original_id = header_safe(original_id);
-    let raw = format!(
-        "From: <{from}>\r\n\
-         To: <{to}>\r\n\
-         Subject: Payment needed to deliver your message\r\n\
-         Date: {date}\r\n\
-         Message-ID: {id}\r\n\
-         In-Reply-To: {original_id}\r\n\
-         References: {original_id}\r\n\
-         Auto-Submitted: auto-replied\r\n\
-         X-ECONFRI: 402 price={price} USD token={token} pay={link}\r\n\
-         MIME-Version: 1.0\r\n\
-         Content-Type: text/plain; charset=utf-8\r\n\
-         Content-Transfer-Encoding: 8bit\r\n\
-         \r\n\
-         Your message to {from} has not been delivered yet.\r\n\
-         \r\n\
-         This mailbox asks new or low-reputation senders for a small payment before it\r\n\
-         accepts their mail. The price for this message is {price} USD.\r\n\
-         \r\n\
-         Pay here: {link}\r\n\
-         \r\n\
-         Your mail server is holding the message and will keep retrying it. Once the\r\n\
-         payment is made, the next retry is delivered; you don't need to send it again.\r\n\
-         If you don't pay, your server will give up after its usual retry period.\r\n\
-         \r\n\
-         Payment doesn't buy reputation. Mail that recipients want raises your score,\r\n\
-         and senders with a good score are never asked to pay.\r\n\
-         \r\n\
-         ECONFRI 402 price={price} USD token={token}\r\n",
-        from = header_safe(from_rcpt),
-        to = header_safe(to_sender),
-        link = header_safe(link),
-    );
-    let reply = EmailMessage::new(from_rcpt, to_sender, &raw)
-        .map_err(|e| worker::Error::RustError(format!("reply build: {e:?}")))?;
-    message
-        .reply(&reply)
-        .await
-        .map_err(|e| worker::Error::RustError(format!("reply send: {e:?}")))?;
-    Ok(())
 }
 
 /// Stores the held copy for option C. The cron deletes it after the hold TTL; an R2

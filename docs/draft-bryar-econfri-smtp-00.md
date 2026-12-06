@@ -262,7 +262,9 @@ Table of Contents
 
    -  450 is the SMTP reply code for temporary rejection
    -  4.7.30 is the enhanced status code (see Section 8)
-   -  challenge-uri is an HTTPS URI where payment may be submitted
+   -  challenge-uri is an HTTPS URI where payment may be submitted.
+      Its host MUST be the recipient's domain or a subdomain of it
+      (see Section 11.6)
 
    Example:
 
@@ -304,6 +306,11 @@ Table of Contents
    The challenge URI returned in the 450 response MUST use the
    HTTPS scheme.  The URI MUST contain a token parameter that
    uniquely identifies the payment obligation.
+
+   The host of the challenge URI MUST be the domain of the
+   envelope recipient or a subdomain of it.  A payer MUST verify
+   this against the recipient of the message it sent, and MUST
+   NOT pay a challenge whose URI fails the check.
 
    The structure of the URI path and additional parameters are
    at the discretion of the receiving MTA operator.  However,
@@ -387,13 +394,20 @@ Table of Contents
    The token SHOULD be generated as a cryptographic hash of the
    binding tuple:
 
-      token = SHA-256(mta_domain || "||" || mail_from || "||"
+      token = SHA-256(mta_domain || "|" || mail_from || "|"
               || rcpt_to)
+
+   where "||" denotes concatenation.  None of the three fields can
+   contain "|" (it is not valid in a domain name, and a receiving
+   MTA MUST NOT issue a challenge for an address containing it),
+   so the encoding is unambiguous.
 
    This makes the token deterministic for a given tuple, allowing
    the receiving MTA to regenerate it for verification without
    storing the token value itself (only the hash need be stored
-   in the database).
+   in the database).  It also lets the sending MTA recompute the
+   token from a message in its own queue, and so confirm that a
+   challenge is for mail it actually sent (Section 11.7).
 
 
 8.  Enhanced Status Codes
@@ -497,7 +511,8 @@ Table of Contents
    -  After the MTA's retry limit is reached, a bounce is
       generated to the sender
    -  A human reading the bounce message can follow the
-      challenge URI manually
+      challenge URI manually, after checking that its host is
+      within the domain they wrote to (Section 11.6)
 
    This degraded mode is intentional.  The system is designed to
    work without universal adoption.
@@ -566,6 +581,101 @@ Table of Contents
    parties without explicit consent.  The challenge URI SHOULD
    NOT embed the recipient address in plaintext.
 
+11.6.  Payment-Request Fraud
+
+   Requests for small payments are an established fraud lure
+   (for example, text messages claiming unpaid road tolls), and
+   forged delivery-failure notices are a common phishing pretext.
+   An attacker does not need ECONFRI to send "your message was
+   rejected; pay to deliver it".  The risk is that ECONFRI makes
+   such a request look normal.  The following rules make every
+   genuine challenge distinguishable from a forged one:
+
+   (a)  A receiving MTA MUST NOT send a payment request as an
+        email message: no auto-reply, no notification, and no
+        delivery status notification of its own.  A challenge
+        exists only in the SMTP reply to a transaction the
+        sending MTA initiated.  Any email message presenting
+        itself as an ECONFRI payment request from a receiving
+        domain is therefore not genuine.
+
+   (b)  A receiving MTA MUST NOT ask a recipient to pay for mail
+        addressed to them.  Payment is only ever requested of the
+        sender.
+
+   (c)  A receiving MTA MUST NOT issue a challenge unless the
+        envelope sender is authenticated (SPF [RFC7208] pass for
+        the MAIL FROM domain).  Otherwise the challenge would be
+        carried in a bounce to whatever return path the client
+        supplied, turning the receiver into a source of genuine
+        payment requests sent to bystanders.  Such messages
+        receive the 4.7.31 response instead.
+
+   (d)  The challenge URI host MUST be within the recipient's
+        domain (Section 6.1), so a request pointing anywhere else
+        is not genuine.
+
+   (e)  A challenge MUST NOT exceed ECONFRI-MAX-PRICE, defined as
+        1 USD or its equivalent at the time of the challenge.  A
+        payer MUST refuse a larger challenge.  A request for more
+        than this is not genuine.
+
+11.7.  Payer Requirements
+
+   An agent that pays challenges automatically (an MTA, a mail
+   provider, or a wallet) MUST:
+
+   -  pay only challenges it received in an SMTP reply to its own
+      transaction, or found in a delivery status notification it
+      generated itself, and never a challenge found in the
+      content of an inbound message;
+
+   -  recompute the token from the queued message (Section 7.4)
+      and refuse a challenge whose token does not match;
+
+   -  apply the checks in Section 11.6 (d) and (e).
+
+   It SHOULD enforce per-recipient-domain and per-period spending
+   limits, SHOULD ask a person before paying a recipient domain
+   for the first time, and MUST NOT pay automatically for
+   auto-generated mail (Auto-Submitted [RFC3834] other than "no",
+   delivery status notifications, and list traffic).  Providers
+   SHOULD present a challenge to their user in their own
+   interface rather than as a bare link in a bounce.
+
+11.8.  Toll Receivers and Bounce Amplification
+
+   A receiving domain sets its own prices.  A malicious operator,
+   or an attacker who has taken over a legitimate domain's
+   configuration, can place every sender in the challenge band.
+   Every message sent to that domain then produces a genuine,
+   authenticated bounce from the sender's own provider, carrying
+   a payment request whose URI passes the check in Section 6.1.
+   If the domain is widely written to (a published support
+   address, a sign-up flow, a compromised popular domain), this
+   becomes large-scale payment solicitation delivered through
+   legitimate mail systems.
+
+   The price ceiling bounds the loss per message, and the payer
+   requirements in Section 11.7 bound it per user.  In addition:
+
+   -  A receiving MTA SHOULD NOT challenge a sender that passes
+      DMARC [RFC7489] and of which it holds no negative history.
+      An honest receiver can always meet this, so a provider
+      that sees authenticated first contacts being challenged
+      has evidence of a toll receiver.
+
+   -  Sending providers SHOULD track the share of their users'
+      authenticated mail that each receiving domain challenges,
+      and SHOULD stop presenting, or warn about, challenges from
+      domains whose rate is anomalous.
+
+   -  Receiving operators SHOULD monitor their own challenge rate
+      and alert on sudden changes, which may indicate a
+      compromised configuration.
+
+   The effect of these measures at scale is an open question.
+
 
 12.  IANA Considerations
 
@@ -611,12 +721,19 @@ Table of Contents
    [RFC3463]  Vaudreuil, G., "Enhanced Mail System Status Codes",
               RFC 3463, DOI 10.17487/RFC3463, January 2003.
 
+   [RFC3834]  Moore, K., "Recommendations for Automatic Responses to
+              Electronic Mail", RFC 3834, DOI 10.17487/RFC3834, August 2004.
+
    [RFC5248]  Hansen, T. and J. Klensin, "A Registry for SMTP
               Enhanced Mail System Status Codes", BCP 138,
               RFC 5248, DOI 10.17487/RFC5248, June 2008.
 
    [RFC5321]  Klensin, J., "Simple Mail Transfer Protocol",
               RFC 5321, DOI 10.17487/RFC5321, October 2008.
+
+   [RFC7208]  Kitterman, S., "Sender Policy Framework (SPF) for
+              Authorizing Use of Domains in Email, Version 1",
+              RFC 7208, DOI 10.17487/RFC7208, April 2014.
 
    [RFC8174]  Leiba, B., "Ambiguity of Uppercase vs Lowercase in
               RFC 2119 Key Words", BCP 14, RFC 8174,
@@ -644,10 +761,6 @@ Table of Contents
               Ed., "DomainKeys Identified Mail (DKIM) Signatures",
               STD 76, RFC 6376, DOI 10.17487/RFC6376,
               September 2011.
-
-   [RFC7208]  Kitterman, S., "Sender Policy Framework (SPF) for
-              Authorizing Use of Domains in Email, Version 1",
-              RFC 7208, DOI 10.17487/RFC7208, April 2014.
 
    [RFC7489]  Kucherawy, M. and E. Zwicky, "Domain-based Message
               Authentication, Reporting, and Conformance (DMARC)",

@@ -5,7 +5,6 @@
 //! matching rule and payment. The filter carries the verdict out (or, in shadow mode,
 //! only logs it). Design: `docs/design/concepts/filter-pipeline/README.md`.
 
-use crate::config::ChallengeStyle;
 use crate::gate::{self, CostConfig, Decision, MicroUsd};
 use crate::greylist::Check;
 use crate::reputation::Outcome;
@@ -18,6 +17,10 @@ pub enum RejectReason {
     UnknownRecipient,
     Rule,
     Score,
+    /// The score is in the challenge band, but the envelope sender isn't authenticated
+    /// (no SPF pass). The 402 would reach whoever the return path names, so a forged
+    /// one would turn the challenge into a payment request sent to a bystander.
+    Unauthenticated,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -25,15 +28,6 @@ pub enum RejectReason {
 pub enum DeferReason {
     RateLimit,
     Greylist,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Via {
-    /// Option D: temporary failure plus one reply carrying the pay link.
-    DeferAndReply,
-    /// Option C: permanent reject carrying the 402 reason, plus a held copy.
-    RejectAndHold,
 }
 
 /// The rule that matched, as carried into delivery headers and the verdict log.
@@ -55,9 +49,11 @@ pub enum Verdict {
     Defer {
         why: DeferReason,
     },
+    /// Permanent reject carrying the 402 reason, plus a held copy (option C). The
+    /// challenge lives only in the SMTP reply to the sender's own server: the filter
+    /// never sends a payment request by email.
     Challenge {
         price_musd: MicroUsd,
-        via: Via,
     },
     Deliver {
         rule: Option<RuleHit>,
@@ -110,8 +106,8 @@ pub struct Inputs<'a> {
     pub rule: Option<&'a Rule>,
     /// A token for this (sending system, sender, recipient) has been paid.
     pub paid: bool,
-    pub dmarc_pass: bool,
-    pub challenge: ChallengeStyle,
+    /// SPF passed for the envelope sender, so a 402 goes back to a real sender.
+    pub sender_authenticated: bool,
     pub cost: &'a CostConfig,
 }
 
@@ -140,13 +136,10 @@ pub fn decide(i: &Inputs<'_>) -> Verdict {
         Decision::Reject => Verdict::Reject {
             why: RejectReason::Score,
         },
-        Decision::Challenge { price_musd } => Verdict::Challenge {
-            price_musd,
-            via: match (i.challenge, i.dmarc_pass) {
-                (ChallengeStyle::Hybrid, true) => Via::DeferAndReply,
-                _ => Via::RejectAndHold,
-            },
+        Decision::Challenge { .. } if !i.sender_authenticated => Verdict::Reject {
+            why: RejectReason::Unauthenticated,
         },
+        Decision::Challenge { price_musd } => Verdict::Challenge { price_musd },
     }
 }
 
@@ -163,8 +156,7 @@ mod tests {
             score,
             rule,
             paid: false,
-            dmarc_pass: true,
-            challenge: ChallengeStyle::Hybrid,
+            sender_authenticated: true,
             cost,
         }
     }
@@ -207,36 +199,26 @@ mod tests {
                 why: RejectReason::Score
             }
         );
-        assert!(matches!(
+        assert_eq!(
             decide(&inputs(45.0, None, &c)),
-            Verdict::Challenge {
-                price_musd: 252,
-                via: Via::DeferAndReply
-            }
-        ));
+            Verdict::Challenge { price_musd: 252 }
+        );
     }
 
     #[test]
-    fn hybrid_splits_on_dmarc_and_reject_style_is_c_for_all() {
+    fn no_challenge_for_an_unauthenticated_envelope_sender() {
         let c = CostConfig::default();
         let mut i = inputs(30.0, None, &c);
-        i.dmarc_pass = false;
-        assert!(matches!(
+        i.sender_authenticated = false;
+        assert_eq!(
             decide(&i),
-            Verdict::Challenge {
-                via: Via::RejectAndHold,
-                ..
+            Verdict::Reject {
+                why: RejectReason::Unauthenticated
             }
-        ));
-        i.dmarc_pass = true;
-        i.challenge = ChallengeStyle::Reject;
-        assert!(matches!(
-            decide(&i),
-            Verdict::Challenge {
-                via: Via::RejectAndHold,
-                ..
-            }
-        ));
+        );
+        // Mail that would be accepted anyway is unaffected.
+        i.score = 70.0;
+        assert_eq!(decide(&i), Verdict::Deliver { rule: None });
     }
 
     #[test]
@@ -302,13 +284,6 @@ mod tests {
             .outcome(),
             None
         );
-        assert_eq!(
-            Verdict::Challenge {
-                price_musd: 1,
-                via: Via::DeferAndReply
-            }
-            .outcome(),
-            None
-        );
+        assert_eq!(Verdict::Challenge { price_musd: 1 }.outcome(), None);
     }
 }

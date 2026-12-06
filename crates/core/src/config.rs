@@ -16,24 +16,10 @@ pub const KEY: &str = "config:v1";
 /// Held copies never outlive this, whatever the config says (challenge-flow, Round 2).
 pub const MAX_HOLD_TTL_HOURS: u32 = 168;
 
-/// How a sender scoring between the reject floor and the gate is challenged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChallengeStyle {
-    /// DMARC pass: temporary failure plus one reply with the pay link (option D).
-    /// Anything else: permanent reject with the 402 reason plus a held copy (option C).
-    #[default]
-    Hybrid,
-    /// Option C for everyone. The fallback if Cloudflare stops turning a thrown
-    /// handler error into a 4xx.
-    Reject,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub greylist: GreylistConfig,
-    pub challenge: ChallengeStyle,
     /// How long a held copy is kept for payment. Clamped to [`MAX_HOLD_TTL_HOURS`].
     pub hold_ttl_hours: u32,
     /// Brands protected from lookalikes and display-name spoofs, on top of the
@@ -53,7 +39,6 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             greylist: GreylistConfig::default(),
-            challenge: ChallengeStyle::default(),
             hold_ttl_hours: 72,
             protected_brands: Vec::new(),
             spamhaus: true,
@@ -94,10 +79,10 @@ mod tests {
     #[test]
     fn partial_config_keeps_other_defaults() {
         let c = Config::from_json(Some(
-            r#"{"challenge":"reject","greylist":{"enabled":false},"protected_brands":["examplebank.com"]}"#,
+            r#"{"spamhaus":false,"greylist":{"enabled":false},"protected_brands":["examplebank.com"]}"#,
         ))
         .unwrap();
-        assert_eq!(c.challenge, ChallengeStyle::Reject);
+        assert!(!c.spamhaus);
         assert!(!c.greylist.enabled);
         assert_eq!(c.greylist.min_delay_secs, 60);
         assert_eq!(c.protected_brands, ["examplebank.com"]);
@@ -106,7 +91,7 @@ mod tests {
 
     #[test]
     fn typos_are_errors() {
-        assert!(Config::from_json(Some(r#"{"chalenge":"reject"}"#)).is_err());
+        assert!(Config::from_json(Some(r#"{"spamhous":false}"#)).is_err());
     }
 
     #[test]
