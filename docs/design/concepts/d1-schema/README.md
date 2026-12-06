@@ -29,12 +29,12 @@ There are two D1 databases. `REP_DB` ports the reputation tables from `legacy/go
 | `payment_gate_tokens` | 001_smtp_tables | **Dropped**: token state lives in the `Token` DO. An audit row for paid tokens may come back in Round 2 |
 | `dnsbl_cache`, `waf_blocklist` | 001_smtp_tables | **Dropped**: they move to KV `CACHE` / `CONFIG` |
 
-### DIR_DB (`migrations/dir/0001_init.sql`)
+### DIR_DB (`migrations/dir/0001_init.sql`, `0002_filter_mode.sql`)
 
-`domains(name PK, delivery_mode, delivery_target)`, `addresses(domain, local_part, PK both)`, `aliases(domain, local_part, target)`, `sender_lists(owner, pattern, kind allow|block)`.
+`domains(name PK, delivery_mode, delivery_target, filter_mode shadow|enforce, catch_all)`, `addresses(domain, local_part, PK both)`, `aliases(domain, local_part, target)`, `sender_lists(owner, pattern, kind allow|block)`.
 
 `delivery_mode` and `delivery_target` let each domain choose forward or API (see [delivery](../delivery/README.md)).
 
 ## Open Questions
-- ⏸️ Keep an audit table for paid tokens in D1 (the DO is not queryable)? Leaning yes.
-- ⏸️ Does the trust scorer's allow/block lookup go to `sender_lists` (DIR_DB)? Go read them from the user overrides in rules; confirm in Round 2.
+- ✅ Audit table for paid tokens: `payment_receipts`.
+- ✅ The trust scorer's allow/block override comes from `sender_lists` (DIR_DB), via `core::lists` (phase 3).

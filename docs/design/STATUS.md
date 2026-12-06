@@ -1,6 +1,6 @@
 # cloud-smtp (Edge Mail gateway) — Design Status
 
-**Current Round**: Round 3 — phase 1 spikes done; phase 2 scoring core built
+**Current Round**: Round 3 — phase 3 filter pipeline live on the spike domain
 **Last Updated**: 2026-12-06
 **Source**: "Edge Mail: Rust-on-Workers Redesign of cloud-smtp", rev 37 (https://claude.ai/artifact/P2ZpaT3SzPv7hJSy7PHRpq), archived in [archive/](archive/edge-mail-design-doc-rev37.txt), with the owner's answers of 2026-12-04 applied on top.
 
@@ -19,9 +19,9 @@ All Go code is treated as dead. It moves to `legacy/go/` as reading material onl
 | [repo-scaffold](concepts/repo-scaffold/README.md) | 0 | 🔧 Plumbing | 🟦 Simple | ✅ | 🟡 Stable | ✅ None | ✅ Built | Phase 0 done: tests, clippy, wasm32 and `wrangler deploy --dry-run` pass for filter and pay |
 | [worker-topology](concepts/worker-topology/README.md) | 0 | 🛣️ Highway | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | Bindings validated by dry run; real resource IDs in phase 1 |
 | [d1-schema](concepts/d1-schema/README.md) | 0 | 🔧 Plumbing | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | `migrations/rep`, `migrations/dir`; `payment_receipts` audit table added |
-| [challenge-flow](concepts/challenge-flow/README.md) | 3–5 | 🛣️ Highway | 🟥 Critical | ✅ | 🟠 Evolving | 🟠 Uncertain | ⏸️ | **Option C decided**; hold ≤ 7 d hard cap, 72 h default. Spike: reject text in DSN |
+| [challenge-flow](concepts/challenge-flow/README.md) | 3–5 | 🛣️ Highway | 🟥 Critical | ✅ | 🟡 Stable | 🟡 Medium | 🟡 Filter side built | **Hybrid C/D** built and live-tested (reply + 4xx for DMARC pass; 402 reject + held copy otherwise). Paying waits on phase 5 |
 | [delivery](concepts/delivery/README.md) | 1–3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟠 Uncertain | ⏸️ | **Per domain**; API → storage Worker is the end state, forward → legacy server only for migration |
-| [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | Mostly settled by the source doc |
+| [filter-pipeline](concepts/filter-pipeline/README.md) | 3 | 🛣️ Highway | 🟧 Complex | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | Lookups, greylist, rate limits, Spamhaus (cached), trust + phishing + rules, verdict, delivery, feedback consumer, shadow mode per domain |
 | [scoring-core](concepts/scoring-core/README.md) | 2 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | One trust score drives the gate; complaints capped at 25 and counted once per recipient. Reputation, identity (PSL), trust, rules (`header_contains` evaluated), phishing, `gate::decide` |
 | [gate-economics](concepts/gate-economics/README.md) | 2 | 🏘️ Neighborhood | 🟦 Simple | ✅ | 🟡 Stable | 🟢 Low | ✅ Built | B = 0.0001 USD; `price()` and `token_hash()` in core with tests |
 | [pay-worker](concepts/pay-worker/README.md) | 5 | 🏘️ Neighborhood | 🟨 Moderate | ✅ | 🟠 Evolving | 🟡 Medium | ⏸️ | First rail proposed: x402, USDC on Base. Spike: facilitator minimums |
@@ -76,6 +76,8 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. Which domains go first in shadow mode?
 
 ## Recent Decisions
+- 2026-12-06 (Round 3): Phase 3 filter built and live on `opencall-api.com` (enforce). Gmail test: greylisted, retried after 5 min 20 s from another IP in the same /64 and passed (key = DMARC domain); delivered at 62.5 with `X-Edge-Mail-*` headers; feedback consumer wrote all four identities (50 → 51). With scores lowered to 20: score 43, $0.000364, option D: `reply()` delivered the pay link and the thrown error kept the message queued at Gmail.
+- 2026-12-06 (Round 3): Shadow mode applies the would-be outcome to reputation (source `shadow`), so scores are realistic when a domain switches to enforce. New domains start in shadow. Unknown recipients get the generic reject, not a fake 402.
 - 2026-12-06 (Round 3): The five-signal trust score is the gate score, with reputation as signals. First contact is free for authenticated senders (62.5 with SPF + DKIM + DMARC); SPF alone pays about $0.0002.
 - 2026-12-06 (Round 3): A complaint from a person takes at most 25 points, and each recipient counts once per sender. Two recipients complaining puts a new sender below the reject floor.
 - 2026-12-06: `legacy/go/` deleted. It's in git history (last present at `52a8260`).

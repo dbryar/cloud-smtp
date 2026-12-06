@@ -1,7 +1,7 @@
 ```
 Internet-Draft                                                D. Bryar
 Intended status: Experimental                              Independent
-Expires: August 28, 2026                           February 25, 2026
+Expires: June 9, 2027                               December 6, 2026
 
 
         Economic Friction Extension for SMTP (ECONFRI)
@@ -38,7 +38,7 @@ Status of This Memo
    at any time.  It is inappropriate to use Internet-Drafts as
    reference material or to cite them other than as "work in progress."
 
-   This Internet-Draft will expire on August 28, 2026.
+   This Internet-Draft will expire on June 9, 2027.
 
 Copyright Notice
 
@@ -684,14 +684,14 @@ Appendix A.  Example Sessions
 A.1.  Unknown Sender (Accepted)
 
       S: 220 mx.example.com ESMTP cloud-smtp
-      C: EHLO mail.sender.com
+      C: EHLO mail.sender.example
       S: 250-mx.example.com
       S: 250-ECONFRI threshold=50 floor=5
       S: 250-SIZE 52428800
       S: 250-8BITMIME
       S: 250-ENHANCEDSTATUSCODES
       S: 250 STARTTLS
-      C: MAIL FROM:<user@sender.com>
+      C: MAIL FROM:<user@sender.example>
       S: 250 2.1.0 OK
       C: RCPT TO:<alice@example.com>
       S: 250 2.1.5 OK
@@ -795,6 +795,6 @@ Author's Address
    Daniel Bryar
    Independent
 
-   Email: dan@bryar.au
+   Email: dbryar@gmail.com
    URI:   https://github.com/dbryar/cloud-smtp
 ```

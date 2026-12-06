@@ -1,11 +1,13 @@
 # challenge-flow
 
-**Level**: 🛣️ Highway · **Complexity**: 🟥 Critical · **Status**: 🟠 Evolving (Round 2) · **Phases**: 3–5
+**Level**: 🛣️ Highway · **Complexity**: 🟥 Critical · **Status**: 🟡 Stable (Round 3, filter side built) · **Phases**: 3–5
 
 > **Round 2 decision (owner, 2026-12-04): Option C, reject and hold.** The held copy lives for at most **7 days, a hard cap** in code. The owner finds even that generous, so the configured TTL (`gate.hold_ttl_hours` in `config:v1`) defaults to **72 h**, may be set lower, and is clamped to 168 h. R2 lifecycle on `held/` is 7 days as a backstop. The `Token` DO alarm deletes the held object at the configured TTL. Remaining open: the reject-text spike, unknown-recipient handling, and the `mta_domain` definition.
 >
 > **Round 3 decision (owner, 2026-12-06): hybrid of C and D.** Authenticated senders get D, the gentler path: a temporary failure (the sender's server keeps the message and retries) plus one `reply()` with the 402 link. Outright authentication failures get C: a permanent `setReject` with the 402 reason plus a held copy. The dividing line is **DMARC pass**, meaning SPF or DKIM passes *and* aligns with the From domain. Two reasons: `reply()` only works for DMARC-passing mail, and an unaligned SPF/DKIM pass proves nothing about the From address. C stays available as a config switch in case Cloudflare stops turning handler errors into 4xx.
-**Last Updated**: 2026-12-04
+>
+> **Phase 3 live test (2026-12-06):** option D works end to end. `reply()` from the recipient address (`test@`) reached Gmail with the pay link, and the error thrown right after it kept the original in Gmail's queue. The reply is sent once per token (`ch:v1:<token>` in `CACHE`, kept for the hold TTL); later retries only throw. If a reply can't be sent (no Message-ID, or `reply()` refuses), the filter falls back to option C. Option C stores `held/<token>.eml` with `expires_at` metadata, and a 15-minute cron deletes expired copies.
+**Last Updated**: 2026-12-06
 
 ## TL;DR
 

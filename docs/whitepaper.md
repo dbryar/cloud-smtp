@@ -2,7 +2,7 @@
 
 **A whitepaper on reputation-gated micropayments as a structural solution to email spam**
 
-Daniel Bryar, February 2026
+Daniel Bryar, December 2026
 
 ---
 
@@ -120,40 +120,31 @@ Every prior attempt at economic friction for email has failed for one of three r
 
 ### 3.2 The Protocol Flow
 
-```
-Sender MTA                              Receiving MX
-    |                                        |
-    |--- EHLO mail.sender.com ------------->|
-    |<-- 250 OK (ECONFRI advertised) -------|
-    |--- MAIL FROM:<user@sender.com> ------>|
-    |<-- 250 OK ----------------------------|
-    |--- RCPT TO:<user@receiver.com> ------>|
-    |                                        |
-    |    [MX looks up composite reputation   |
-    |     for (sender domain, MTA domain)]   |
-    |                                        |
-    |    Case A: score >= 50                 |
-    |<-- 250 OK ----------------------------|
-    |--- DATA ... ------------------------->|
-    |<-- 250 OK ----------------------------|
-    |                                        |
-    |    Case B: 5 <= score < 50             |
-    |<-- 450 4.7.1 Sender verification      |
-    |    required; visit                     |
-    |    https://mx.receiver.com/pay?t=xxx  |
-    |                                        |
-    |    [Sender or human visits URL,        |
-    |     pays $cost, receives token]        |
-    |                                        |
-    |--- RCPT TO:<user@receiver.com> ------>|
-    |<-- 250 OK (token consumed) ---------- |
-    |--- DATA ... ------------------------->|
-    |<-- 250 OK ----------------------------|
-    |                                        |
-    |    Case C: score < 5                   |
-    |<-- 450 4.7.1 Sender verification      |
-    |    required                            |
-    |    [No URL -- cost prohibitive]        |
+```mermaid
+sequenceDiagram
+    participant S as Sender MTA
+    participant R as Receiving MX
+    S->>R: EHLO mail.sender.example
+    R-->>S: 250 OK (ECONFRI advertised)
+    S->>R: MAIL FROM:<user@sender.example>
+    R-->>S: 250 OK
+    S->>R: RCPT TO:<user@receiver.example>
+    Note over R: Look up composite reputation<br/>(sender domain, MTA domain)
+    alt Case A: score >= 50
+        R-->>S: 250 OK
+        S->>R: DATA ...
+        R-->>S: 250 OK
+    else Case B: 5 <= score < 50
+        R-->>S: 450 4.7.1 Sender verification required;<br/>visit https://mx.receiver.example/pay?t=xxx
+        Note over S: Sender or a person visits the URL,<br/>pays the price, receives a token
+        S->>R: RCPT TO:<user@receiver.example> (retry)
+        R-->>S: 250 OK (token consumed)
+        S->>R: DATA ...
+        R-->>S: 250 OK
+    else Case C: score < 5
+        R-->>S: 450 4.7.1 Sender verification required
+        Note over R: No URL: cost prohibitive
+    end
 ```
 
 ### 3.3 Why This Cannot Be Amortized
