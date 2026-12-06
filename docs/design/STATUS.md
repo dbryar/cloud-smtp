@@ -81,6 +81,32 @@ None for phase 0 or 1. Resolved in Round 2: challenge-flow = option C; delivery 
 4. ~~Which domains go first in shadow mode?~~ nexustech.com.au (2026-12-06).
 
 ## Recent Decisions
+- 2026-12-07 (phase 8, first pass): **Internet-Draft updated to the built and validated design.**
+  - **Challenge format and profiles:**
+    - a self-identifying challenge text (`ECONFRI 402 price= token= pay=`, with the token field authoritative);
+    - two profiles: temporary at RCPT TO, and hold-and-release after DATA;
+    - a hosted MX may challenge without the EHLO keyword.
+  - **Payment:**
+    - quotes as fixed, listed sets;
+    - the delivered-or-refunded rule, with refund delays allowed and no refund ever announced or claimed by email;
+    - no failure is reported until settlement is checked;
+    - payee published at `_econfri-pay.<domain>`.
+  - **`_econfri` rules:** versions fail closed, plus revocation, a testing flag, delegation by CNAME, and DNS failures not reopening direct payment.
+  - **Tokens and senders:**
+    - per-message states;
+    - 72 h default expiry and a 7-day cap;
+    - MTA domain = the aligned DKIM signature's organizational domain;
+    - lowercasing and the `|` rule;
+    - SPF-only senders refused, not challenged;
+    - payment neutral, unpaid expiry may lower reputation.
+  - **Security:**
+    - wallet signature phishing (11.6 g);
+    - laundering (11.9);
+    - token privacy;
+    - complaint rate.
+  - **Also new:** Implementation Status (RFC 7942) with the H3–H7 results, and an example hold-and-release session.
+
+  A second pass follows the shadow period (H1, H2, H8, H9).
 - 2026-12-07 (Round 7): **Round 6 findings resolved.**
   - **Fixed in code** (deployed):
     - **R6-02:** a resend no longer deletes a paid held copy; release needs a marker to treat a missing copy as done. This lost one paid message in H6, so H6 is corrected and needs a re-run.

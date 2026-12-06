@@ -71,6 +71,7 @@ flowchart TD
 - **The shadow period runs in the background** until 2026-12-20; H8 and H9 follow it.
 - **H3** needs the remaining providers (Outlook.com, Yahoo, iCloud, Fastmail) whenever accounts are to hand.
 - **H5's single mainnet payment** (0.0001 USDC) doesn't wait for phase 9: its exposure is negligible.
+- **Phase 8 first pass done (2026-12-07):** the draft reflects H3–H7 and the Round 6–7 resolutions; a second pass adds H1, H2, H8 and H9 after the shadow period.
 - **Phase 9, [release-recovery](../release-recovery/README.md), is last** (owner, 2026-12-07). It gates production use on mainnet. Its tests, run on testnet:
   - **R1:** an unverified forward destination (a permanent failure) moves to `refund_pending`; the refund is paid after the refund window and confirmed on-chain; the copy is never delivered.
   - **R2:** a forced transient failure is retried past a short test deadline, then refunded.

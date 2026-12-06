@@ -1,7 +1,7 @@
 ```
 Internet-Draft                                                D. Bryar
 Intended status: Experimental                              Independent
-Expires: June 9, 2027                               December 6, 2026
+Expires: June 10, 2027                              December 7, 2026
 
 
         Economic Friction Extension for SMTP (ECONFRI)
@@ -13,15 +13,19 @@ Abstract
    Protocol (SMTP) that enables a receiving Mail Transfer Agent (MTA)
    to advertise support for reputation-gated economic challenges.
    When a sender's computed reputation falls below a domain-configured
-   threshold, the receiving MTA MAY issue a temporary rejection at
-   RCPT TO containing a machine-readable payment challenge URI.  The
-   sending MTA or a human operator MAY satisfy the challenge to obtain
-   a single delivery attempt.
+   threshold, the receiving MTA MAY reply with a machine-readable
+   payment challenge: either a temporary rejection at RCPT TO, after
+   which a paid retry is accepted, or a rejection after DATA while
+   the receiver holds a copy of the message and releases it once
+   paid.  Payment is an x402 token exchange from a wallet, made by
+   the sending service in a signed request or, transitionally, by a
+   person.
 
    The extension introduces the ESMTP service keyword "ECONFRI"
-   (Economic Friction), a structured format for challenge metadata in
-   temporary rejection responses, and a token-based payment
-   verification mechanism.
+   (Economic Friction), a structured challenge text carried in SMTP
+   rejection replies, DNS records with which a sending service
+   declares that it pays for its own mail, and a token-based payment
+   and release mechanism.
 
 Status of This Memo
 
@@ -38,7 +42,7 @@ Status of This Memo
    at any time.  It is inappropriate to use Internet-Drafts as
    reference material or to cite them other than as "work in progress."
 
-   This Internet-Draft will expire on June 9, 2027.
+   This Internet-Draft will expire on June 10, 2027.
 
 Copyright Notice
 
@@ -95,14 +99,14 @@ Table of Contents
    reputation falls below a locally configured threshold.  The
    extension is designed so that:
 
-   (a)  Unknown senders are never challenged (neutral reputation
-        is above the threshold);
+   (a)  Unknown senders that authenticate as their own domain are
+        never challenged (neutral reputation is at the threshold);
 
    (b)  The cost of a challenge is determined by the receiving
         domain's local policy and the sender's reputation;
 
-   (c)  Payment grants exactly one delivery attempt and does not
-        modify the sender's reputation;
+   (c)  Payment delivers exactly the messages it was quoted for,
+        each once, and does not raise the sender's reputation;
 
    (d)  No centralized intermediary is required;
 
@@ -123,7 +127,9 @@ Table of Contents
    Reputation Score:  A numeric value in the range [0, 100]
       representing the receiving MTA's assessment of a sender's
       trustworthiness.  The initial score for an unknown sender
-      MUST be 50 (neutral).
+      MUST be 50 (neutral).  The score compared with the gate
+      threshold MAY also weigh the authentication of the message
+      (Section 4.1).
 
    Gate Threshold:  The reputation score below which economic
       challenges are issued.  The default value is 50.
@@ -132,12 +138,26 @@ Table of Contents
       rejected without offering a payment challenge.  The default
       value is 5.
 
-   Challenge:  A temporary rejection response (4yz) at RCPT TO
-      containing a URI where payment may be submitted.
+   Challenge:  An SMTP rejection reply carrying the challenge text
+      defined in Section 5.1: the price, the payment token and a URI
+      where payment may be submitted.
 
    Payment Token:  A cryptographic token binding a specific
       (MTA domain, sender address, recipient address) tuple to a
-      payment obligation.
+      payment obligation.  Several challenged messages from the same
+      sender to the same recipient share one token.
+
+   Held Message:  In the hold-and-release profile (Section 5.3), a
+      copy of a challenged message kept by the receiving MTA until
+      it is paid for or expires.
+
+   Quote:  The set of held messages, each with its price, that the
+      payment endpoint offers for payment at a given moment, and the
+      total of their prices.
+
+   MTA Domain:  The organizational domain of the valid DKIM
+      signature that authenticates the message for the envelope
+      sender's organization (Section 7.3).
 
    ECONFRI:  The ESMTP service extension keyword defined by this
       document.  Pronounced "ee-con-free."
@@ -172,21 +192,33 @@ Table of Contents
 
 3.2.  Extension Behavior
 
-   When ECONFRI is advertised, the receiving MTA MAY issue a
-   temporary rejection at RCPT TO for senders whose reputation
-   falls below the gate threshold.
+   When ECONFRI is advertised, the receiving MTA MAY challenge
+   senders whose reputation falls below the gate threshold, using
+   one of two profiles:
+
+   -  Temporary profile (Section 5.2): a temporary rejection at
+      RCPT TO; once paid, the sender's retry is accepted.
+
+   -  Hold-and-release profile (Section 5.3): a rejection after
+      DATA, for receivers that decide only once they have the
+      message; the receiver holds a copy and delivers it when paid,
+      so the sender need not send again.
 
    The extension does not modify the behavior of EHLO, MAIL FROM,
-   DATA, or any other SMTP command.  All challenge logic occurs
-   at the RCPT TO phase.
+   DATA, or any other SMTP command.
 
-   An MTA that does not advertise ECONFRI MUST NOT issue challenge
-   responses in the format defined by this document.
+   An MTA that can extend its EHLO response and does not advertise
+   ECONFRI MUST NOT issue challenge replies in the format defined
+   by this document.  A receiver behind a hosted MX that does not
+   let it change the EHLO response MAY issue challenges without
+   advertising the keyword; the challenge text (Section 5.1) is
+   self-identifying.
 
-   A sending MTA that does not understand ECONFRI will interpret
-   the challenge as a standard 450 temporary rejection and retry
-   according to its normal queue policy.  This provides backward
-   compatibility.
+   A sending MTA that does not understand ECONFRI treats a
+   challenge as an ordinary rejection: it retries a temporary one
+   according to its queue policy, and returns a permanent one to
+   the sender in a delivery status notification.  This provides
+   backward compatibility (Section 10.1).
 
 
 4.  Reputation Model
@@ -198,17 +230,25 @@ Table of Contents
    However, compliant implementations MUST satisfy the following
    constraints:
 
-   (a)  The score for an unknown sender (no prior history) MUST
+   (a)  The reputation of an unknown sender (no prior history) MUST
         be 50.
 
    (b)  Scores MUST be in the range [0, 100].
 
-   (c)  The gate threshold MUST NOT be set above 50.  This ensures
-        that unknown senders are never challenged.
+   (c)  The gate threshold MUST NOT be set above 50, and a message
+        from an unknown sender that passes SPF [RFC7208] and carries
+        a valid DKIM [RFC6376] signature from its envelope sender's
+        organization MUST NOT be challenged.  A score that weighs
+        authentication may place a sender with weaker authentication
+        below the threshold; such a sender cannot be challenged
+        (Section 11.6 (c)) and receives a rejection without a
+        challenge instead.
 
-   (d)  Reputation MUST NOT increase as a result of payment.
-        Payment grants a delivery attempt; reputation changes only
-        based on post-delivery outcomes.
+   (d)  Reputation MUST NOT increase as a result of payment.  It
+        changes only with post-delivery outcomes, which count
+        against the real sender for paid messages too.  A receiver
+        MAY lower the reputation of a sender whose challenged
+        messages expire unpaid, by a small amount once per token.
 
 4.2.  Recommended Signals
 
@@ -261,47 +301,102 @@ Table of Contents
 
 5.  Challenge Response Format
 
-5.1.  Temporary Rejection
+5.1.  Challenge Text
 
-   When a sender's reputation is below the gate threshold but
-   above the reject floor, the receiving MTA SHOULD respond to
-   RCPT TO with:
+   A challenge is carried in the text of an SMTP rejection reply,
+   after the reply code and enhanced status code:
 
-      450 4.7.30 <SP> challenge-uri
+      ECONFRI 402 price=<amount> <currency> token=<token> pay=<uri>
 
-   Where:
+   amount:    The total price of the quote (Section 6.2), as a
+              decimal number with no thousands separator, e.g.
+              "0.000252".
 
-   -  450 is the SMTP reply code for temporary rejection
-   -  4.7.30 is the enhanced status code (see Section 8)
-   -  challenge-uri is an HTTPS URI where payment may be submitted.
-      Its host MUST be the recipient's domain or a subdomain of it
-      (see Section 11.6)
+   currency:  The unit of the amount, e.g. "USD".
 
-   Example:
+   token:     The payment token (Section 7.4), as 64 lowercase
+              hexadecimal digits.
 
-      450 4.7.30 https://mx.example.com/econfri?t=a229c8...d2303
+   uri:       The challenge URI (Section 6.1).
 
-5.2.  Rejection Without Challenge
+   The fields MUST appear in this order and the challenge text
+   SHOULD come first in the reply text, so that it survives when a
+   sending system shortens a long reply.  The whole reply line MUST
+   NOT exceed 512 octets [RFC5321].  A receiving platform may add
+   its own text before or after the challenge; parsers MUST locate
+   "ECONFRI 402" anywhere in the reply and read the fields from
+   there.
 
-   When a sender's reputation is below the reject floor, the
-   receiving MTA SHOULD respond with:
+   Sending systems may reformat the reply when they report it to a
+   person: filtering gateways have been observed to shorten the
+   summary line of a delivery status notification and to rewrite
+   URIs through their own link scanners (Section 10.5).  The
+   "token" field is therefore authoritative: software MUST take the
+   token from it, not from the URI, and a person cannot rely on
+   checking the URI's host in a bounce (Section 11.6 (d)).
+
+5.2.  Temporary Profile
+
+   A receiving MTA that decides at RCPT TO responds to a sender
+   whose reputation is below the gate threshold but above the
+   reject floor with:
+
+      450 4.7.30 ECONFRI 402 price=<amount> <currency> token=<token>
+          pay=<uri>
+
+   (shown on two lines here; it is one line in the protocol).  The
+   message is not held.  Once paid, the sender's retry of the same
+   transaction is accepted (Section 5.5).
+
+5.3.  Hold-and-Release Profile
+
+   A receiving MTA that decides only after DATA (for example, one
+   that scores the message content) responds with a permanent
+   rejection carrying the challenge text:
+
+      554 5.7.30 ECONFRI 402 price=<amount> <currency> token=<token>
+          pay=<uri>
+
+   and keeps a copy of the message (a held message).  A receiving
+   platform that imposes its own reply code MAY use it, provided
+   the reply is permanent and carries the challenge text.  The
+   sending MTA returns the rejection to its sender in a delivery
+   status notification, or an ECONFRI-aware sending service handles
+   it directly (Section 6.2.1).
+
+   When the token is paid, the receiving MTA delivers the held
+   messages in the paid quote without a resend (Section 6.3).  A
+   resend of a message that has been released is accepted and
+   discarded, identified by its Message-ID, so that it is not
+   delivered twice.  Held messages that are not paid expire
+   (Section 7.2).
+
+5.4.  Rejection Without Challenge
+
+   When a sender's reputation is below the reject floor, or when a
+   challenge may not be issued (Section 11.6 (c)), the receiving
+   MTA SHOULD respond with:
 
       450 4.7.31
 
-   No challenge URI is provided.  The enhanced status code 4.7.31
-   (see Section 8) indicates that the sender's reputation is too
-   low for a challenge to be offered.
+   in the temporary profile, or with its generic permanent
+   rejection in the hold-and-release profile.  No challenge text
+   is provided.  The enhanced status code 4.7.31 (see Section 8)
+   indicates that the sender's reputation is too low for a
+   challenge to be offered.
 
-   The use of 450 (temporary) rather than 550 (permanent) is
-   deliberate.  Permanent rejection would reveal whether the
-   recipient address exists, creating a mailbox-existence oracle.
-   Temporary rejection prevents this information leakage.
+   In the temporary profile, the use of 450 rather than 550 is
+   deliberate: a permanent rejection would reveal whether the
+   recipient address exists.  In the hold-and-release profile, the
+   generic rejection MUST be the same for unknown recipients, for
+   senders below the floor and for unauthenticated senders, for the
+   same reason (Section 10.2).
 
-5.3.  Acceptance After Payment
+5.5.  Acceptance After Payment
 
-   When a sender retries RCPT TO after satisfying a payment
-   challenge, and the payment token has been consumed, the
-   receiving MTA SHOULD respond with:
+   In the temporary profile, when a sender retries RCPT TO after
+   satisfying a payment challenge, the receiving MTA SHOULD
+   respond with:
 
       250 2.7.30 OK
 
@@ -314,33 +409,63 @@ Table of Contents
 
 6.1.  Challenge URI
 
-   The challenge URI returned in the 450 response MUST use the
-   HTTPS scheme.  The URI MUST contain a token parameter that
-   uniquely identifies the payment obligation.
+   The challenge URI MUST use the HTTPS scheme and MUST identify
+   the payment token, in its path or in a query parameter.
 
    The host of the challenge URI MUST be the domain of the
    envelope recipient or a subdomain of it.  A payer MUST verify
    this against the recipient of the message it sent, and MUST
    NOT pay a challenge whose URI fails the check.
 
-   The structure of the URI path and additional parameters are
-   at the discretion of the receiving MTA operator.  However,
-   the following query parameters are RECOMMENDED:
-
-   t:  Payment token (REQUIRED).  An opaque string identifying
-      the payment obligation.
+   The structure of the URI is at the discretion of the receiving
+   MTA operator, for example "https://pay.example.com/t/<token>".
+   Because the token can be computed by anyone who knows the
+   sender, recipient and MTA domain (Section 7.4), the URI SHOULD
+   also carry a per-challenge secret that appears only in the SMTP
+   reply, and the endpoint SHOULD give the same response for every
+   token it can't accept payment for (Section 11.5).
 
 6.2.  Payment Endpoint
 
    The challenge URI SHOULD resolve to an HTTP endpoint that:
 
    (a)  On GET, returns a response with status 402 (Payment
-        Required) carrying x402 [X402] payment requirements:
-        -  The payment amount and asset
+        Required) carrying x402 [X402] payment requirements for
+        the current quote:
+        -  The amount (the quote's total) and the asset
         -  The network and the receiver's pay-to address
-        -  Token expiry time
-   (b)  On POST with a valid x402 payment payload, marks the
-        token as paid and returns 200 OK.
+        -  The token's expiry time
+        -  Each held message in the quote: when it was received,
+           its price and its expiry, and a key derived from its
+           Message-ID, so that a sending service can match every
+           one to mail it sent (Section 6.2.1)
+   (b)  On POST with a valid x402 payment payload for the quote,
+        settles the payment, releases the quoted messages
+        (Section 6.3), and returns 200 OK.
+
+   A quote is a fixed set.  A message held after a payer was
+   quoted belongs to the next quote, and a payment covers exactly
+   the messages it was quoted for.  The endpoint MAY let a payer
+   pay for a subset of the quote.  A receiving MTA MUST NOT hold a
+   message whose quote would then exceed ECONFRI-MAX-PRICE
+   (Section 11.6 (e)); it rejects it without a challenge instead.
+
+   The endpoint MUST NOT tell a payer that a payment failed, or
+   reopen the quote for another payment, until it has confirmed
+   that the payment was not executed on the settlement network.
+   A settlement service can fail after it has broadcast a transfer;
+   for EIP-3009-style authorizations, the token contract records
+   whether each authorization was used.
+
+   A receiver SHOULD publish the address it is paid at, in DNS
+   under the recipient's domain:
+
+      _econfri-pay.<recipient-domain>  TXT
+         "v=ECONFRI1; pay=<network>:<address>"
+
+   where <network> is a CAIP-2 [CAIP2] chain identifier.  Wallets and
+   sending services can then check that a payment's payee belongs
+   to the domain the message was sent to (Section 11.6 (g)).
 
    All ECONFRI payment is an x402 token exchange from a wallet,
    whether the payer is a person (Section 6.2.2) or a sending
@@ -356,9 +481,7 @@ Table of Contents
 
    A sending service declares that it pays for its own mail by
    publishing two kinds of DNS TXT record under its MTA domain
-   (the organizational domain of the DKIM signature that
-   authenticated the message, the same domain the token is bound
-   to, Section 7.4):
+   (Section 7.3, the domain the token is bound to):
 
    Policy record, at "_econfri.<mta-domain>":
 
@@ -389,7 +512,36 @@ Table of Contents
 
    A domain that publishes a policy record but no usable key
    cannot be paid for.  That is the safe failure: messages are
-   held until they expire, and no one else can pay.
+   held until they expire, and no one else can pay.  A receiving
+   MTA that can tell no one could pay SHOULD reject without a
+   challenge rather than hold the message.
+
+   Record rules:
+
+   -  Any policy record whose first tag is "v=ECONFRI" followed by
+      a version, known or not, means the service pays.  An unknown
+      version MUST NOT reopen direct payment.  Key records of an
+      unknown version are not usable keys.
+
+   -  A key record with an empty "p=" tag is revoked.  A service
+      rotating keys publishes the new selector before signing with
+      it and keeps the old one until its signatures can no longer
+      be in flight.
+
+   -  A policy record MAY carry "t=y" (testing): the endpoint then
+      accepts a signed payment from the service but also still
+      offers direct payment.
+
+   -  A customer that sends under its own domain through a provider
+      MAY delegate by making "_econfri.<customer-domain>" a CNAME
+      to the provider's policy record.  The endpoint then accepts
+      a key under the provider's "_econfri." name.
+
+   -  If the policy lookup fails (SERVFAIL, timeout) for a domain
+      for which the endpoint has seen a policy record within the
+      last 30 days, it MUST treat the policy as present.  An
+      attacker must not be able to reopen direct payment by
+      disrupting DNS.
 
    Before it presents a challenge to its user, a sending service
    that has published a key MUST match the challenge to a message
@@ -415,68 +567,126 @@ Table of Contents
    -  MUST NOT exceed ECONFRI-MAX-PRICE (Section 11.6);
    -  MUST accept payment only by x402 from the person's own
       wallet, which shows the payee and the amount and applies
-      its own limits (Section 6.2).
+      its own limits (Section 6.2);
+   -  MUST ask the wallet for nothing but a single transfer of the
+      quoted amount to the receiver's published payee, and MUST
+      state on the page that this is the only genuine request
+      (Section 11.6 (g)).
+
+   A receiving operator SHOULD be able to turn direct payment off
+   per domain.
 
    Direct payment ends for each sending service when it publishes
    a payment key (Section 6.2.1).  It is part of this Experimental
    specification only, to let early deployments work; a later
    revision is expected to remove it (Section 11.8).
 
-   The specific payment mechanisms (cryptocurrency, card payment,
-   ACH, Lightning Network, etc.) are out of scope for this
-   document.  The ECONFRI extension is payment-method-agnostic.
+   Which x402 networks and assets a receiver accepts is its own
+   choice (Section 6.2); no other payment rails are permitted.
 
-6.3.  Token Consumption
+6.3.  Settlement and Release
 
-   A paid token is consumed when the sending MTA retries RCPT TO
-   and the receiving MTA verifies that a valid, paid, unconsumed
-   token exists for the (MTA domain, sender address, recipient
-   address) tuple.
+   In the temporary profile, a paid token is consumed when the
+   sending MTA retries RCPT TO and the receiving MTA finds a paid,
+   unconsumed token for the (MTA domain, sender address, recipient
+   address) tuple.  It is consumable once.
 
-   Each token MUST be consumable exactly once.  After consumption,
-   the token MUST NOT be reusable for subsequent RCPT TO attempts.
+   In the hold-and-release profile, a payment releases the held
+   messages of its quote.  Every message a settled payment covers
+   MUST end in exactly one of two outcomes: delivered, or the
+   message's price refunded to the address that paid.  It MUST NOT
+   end both delivered and refunded, or neither.  A receiver that
+   can't deliver a paid message keeps trying for a period it
+   chooses (RECOMMENDED: 24 hours), then refunds it.  It MAY delay
+   a refund, RECOMMENDED by no more than a few days, to allow
+   delivery instead and to protect against abuse of refunds, but
+   it MUST NOT withhold one.  A refund is a transfer to the paying
+   address on the network it paid on; it is never requested by,
+   claimed by or announced to anyone by email (Section 11.6 (f)).
+
+   A receiver that delivers a released message from its own domain
+   (for example because the original signature can't survive
+   being sent again) MUST keep the receiver's verdict on it
+   visible to the recipient's systems, and MUST attribute
+   recipient feedback on it to the original sender (Section 4.1
+   (d) and Section 11.9).
 
 
 7.  Token Lifecycle
 
 7.1.  States
 
-   A payment token proceeds through the following states:
+   In the temporary profile, a payment token proceeds through:
 
       pending -> paid -> consumed
-                   \-> expired
+         \-> expired
 
    pending:   Created when the challenge is issued.  Awaiting
               payment.
 
-   paid:      Payment has been verified.  The token may be
-              consumed by a subsequent RCPT TO attempt.
+   paid:      Payment has been settled.  The token may be consumed
+              by a subsequent RCPT TO attempt.
 
-   consumed:  The token has been used to authorize one RCPT TO.
-              Terminal state.
+   consumed:  The token has authorized one RCPT TO.  Terminal.
 
-   expired:   The token's expiry time has passed without payment
-              or consumption.  Terminal state.
+   expired:   The token's expiry time passed without payment.
+              Terminal.
+
+   In the hold-and-release profile, the token stays open while any
+   message is held under it, and each held message proceeds
+   through:
+
+      held -> paid -> delivered
+        |        \-> refunded
+        \-> expired
+
+   held:       The message is held and appears in the token's
+               quote.
+
+   paid:       A settled payment covered the message; it is being
+               released.
+
+   delivered:  The message was delivered.  Terminal.
+
+   refunded:   The message could not be delivered and its price
+               was refunded to the payer (Section 6.3).  Terminal.
+
+   expired:    The message's expiry passed without payment; the
+               copy is deleted.  Terminal.
+
+   A resend of a delivered message is accepted and discarded
+   (Section 5.3).  A resend of a refunded or expired message is a
+   new message and may be challenged again.
 
 7.2.  Expiry
 
-   Tokens MUST have an expiry time.  The default expiry SHOULD be
-   24 hours from creation.  Receiving MTAs MAY configure shorter
-   or longer expiry periods.
+   Tokens and held messages MUST have an expiry time.  The default
+   SHOULD be 72 hours from the challenge, and it MUST NOT exceed
+   7 days.  Receiving MTAs MAY configure shorter periods.  A
+   message within a short margin of its expiry SHOULD no longer be
+   offered for payment, so that a payment never races the deletion
+   of the copy it pays for.
 
-   Expired tokens in the "pending" state SHOULD be cleaned up
+   Expired tokens and held messages SHOULD be cleaned up
    periodically by the receiving MTA.
 
 7.3.  Token Binding
 
    Each token MUST be bound to a specific tuple of:
 
-   -  MTA domain (from EHLO/HELO)
+   -  MTA domain: the organizational domain of the passing DKIM
+      signature that is aligned with the envelope sender's
+      organization.  Where a message carries several signatures,
+      that one is used, not the first listed.  (A challenge can
+      only be issued when such a signature exists, Section
+      11.6 (c).)
    -  Envelope sender (MAIL FROM)
    -  Envelope recipient (RCPT TO)
 
-   A token bound to one tuple MUST NOT be accepted for a
-   different tuple.  This prevents token replay attacks.
+   The MTA domain is not taken from EHLO/HELO, which proves
+   nothing and is not available to every receiver.  A token bound
+   to one tuple MUST NOT be accepted for a different tuple.  This
+   prevents token replay attacks.
 
 7.4.  Token Generation
 
@@ -486,10 +696,13 @@ Table of Contents
       token = SHA-256(mta_domain || "|" || mail_from || "|"
               || rcpt_to)
 
-   where "||" denotes concatenation.  None of the three fields can
-   contain "|" (it is not valid in a domain name, and a receiving
-   MTA MUST NOT issue a challenge for an address containing it),
-   so the encoding is unambiguous.
+   where "||" denotes concatenation, and each field is converted
+   to ASCII lowercase first.  "|" cannot occur in the MTA domain
+   (it is not valid in a domain name), and a receiving MTA MUST NOT
+   issue a challenge for a recipient address containing it.  It
+   may occur in the local part of mail_from, but because the first
+   and last "|" are then always the field separators, distinct
+   tuples never share an input, and the encoding is unambiguous.
 
    This makes the token deterministic for a given tuple, allowing
    the receiving MTA to regenerate it for verification without
@@ -509,13 +722,14 @@ Table of Contents
    Code:               X.7.30
    Sample Text:        Sender verification required
    Associated basic
-   status code:        450
+   status code:        450 (temporary profile) or 554
+                       (hold-and-release profile)
    Description:        The receiving MTA has determined that the
                        sender's reputation is below the economic
-                       challenge threshold.  A challenge URI is
-                       provided where payment may be submitted to
-                       obtain a single delivery attempt.  Payment
-                       does not modify the sender's reputation.
+                       challenge threshold.  The reply carries the
+                       ECONFRI challenge text: price, token and a
+                       URI where payment may be submitted.  Payment
+                       does not raise the sender's reputation.
    Reference:          [this document]
    Submitter:          D. Bryar
    Change controller:  IESG
@@ -528,10 +742,11 @@ Table of Contents
    status code:        450
    Description:        The receiving MTA has determined that the
                        sender's reputation is below the reject
-                       floor.  No challenge is offered.  The
-                       sender must improve its reputation through
-                       other channels before attempting delivery
-                       to this recipient.
+                       floor, or that a challenge may not be
+                       issued to this sender.  No challenge is
+                       offered.  The sender must improve its
+                       reputation through other channels before
+                       attempting delivery to this recipient.
    Reference:          [this document]
    Submitter:          D. Bryar
    Change controller:  IESG
@@ -575,44 +790,47 @@ Table of Contents
 
 9.4.  SIZE (RFC 1870) and 8BITMIME (RFC 6152)
 
-   ECONFRI does not interact with message size or encoding
-   extensions.  These extensions operate at DATA time; ECONFRI
-   operates at RCPT TO time.
+   ECONFRI does not change message size or encoding.  In the
+   hold-and-release profile the receiver stores the message as
+   received, and a receiver that delivers a released copy MUST
+   preserve its body exactly.
 
 9.5.  PIPELINING (RFC 2920)
 
-   When PIPELINING is in use, a 450 response to RCPT TO will
-   be processed as part of the pipelined response stream.  The
-   sending MTA MUST handle the temporary rejection per standard
-   PIPELINING semantics.
+   When PIPELINING is in use, a 450 response to RCPT TO in the
+   temporary profile is processed as part of the pipelined
+   response stream, per standard PIPELINING semantics.
 
 
 10.  Implementation Considerations
 
 10.1.  Backward Compatibility
 
-   An MTA that does not implement ECONFRI will interpret the 450
-   response as a standard temporary rejection and retry according
-   to its queue configuration.  The challenge URI in the response
-   text is ignored.  This provides full backward compatibility:
+   An MTA that does not implement ECONFRI treats a challenge as an
+   ordinary rejection, and the challenge text reaches the sender
+   in a delivery status notification:
 
-   -  The message is queued for retry
-   -  After the MTA's retry limit is reached, a bounce is
-      generated to the sender
-   -  A human reading the bounce message can follow the
-      challenge URI and, while their sending service does not
-      support this extension, pay directly (Section 6.2.2)
+   -  Temporary profile: the message is queued for retry, and a
+      bounce is generated when the retry limit is reached.
+   -  Hold-and-release profile: a bounce is generated at once,
+      while the receiver holds the message.
+   -  A person reading the bounce can follow the challenge URI
+      and, while their sending service does not support this
+      extension, pay directly (Section 6.2.2).  In the hold-and-
+      release profile the message is then delivered without a
+      resend.
 
    This degraded mode is intentional.  The system is designed to
    work without universal adoption.
 
 10.2.  Mailbox Existence Oracles
 
-   Receiving MTAs MUST NOT use different response codes for valid
-   and invalid recipients when reputation-based challenges are
-   active.  Both valid and invalid recipients MUST receive the
-   same 450 response.  This prevents the economic challenge
-   mechanism from being used as a mailbox-existence oracle.
+   Receiving MTAs MUST NOT use different responses for valid and
+   invalid recipients when reputation-based challenges are active:
+   an invalid recipient receives the same response as a sender
+   refused without a challenge (Section 5.4), never a challenge.
+   This prevents the economic challenge mechanism from being used
+   as a mailbox-existence oracle.
 
 10.3.  Resource Exhaustion
 
@@ -625,11 +843,64 @@ Table of Contents
    The receiving MTA MUST maintain persistent state for:
 
    -  Reputation scores (per sender, domain, IP, and composite)
-   -  Payment tokens (pending, paid, consumed, expired)
-   -  Feedback events (post-delivery outcome tracking)
+   -  Payment tokens, and in the hold-and-release profile the held
+      messages, their quotes and their states (Section 7.1)
+   -  Settlements, recorded before a payment is submitted for
+      settlement, so that an interrupted settlement can be
+      resolved against the settlement network (Section 6.2)
+   -  Refunds, keyed so that each can happen only once
+   -  Feedback events (post-delivery outcome tracking), with a
+      retention limit
 
-   The specific storage mechanism is not specified by this
-   document.
+   Payment records SHOULD NOT share a store whose exhaustion by
+   reputation data could stop payments or releases.  The specific
+   storage mechanism is not specified by this document.
+
+10.5.  Implementation Status
+
+   [Note to the RFC Editor: please remove this section before
+   publication, as described in [RFC7942].]
+
+   A reference implementation, cloud-smtp, is available at
+   https://github.com/dbryar/cloud-smtp under the Apache 2.0
+   license.  It runs on Cloudflare Workers behind Cloudflare Email
+   Routing, a hosted MX that decides after DATA, so it implements
+   the hold-and-release profile without the EHLO keyword (Section
+   3.2).  The platform prefixes its own reply code, so challenges
+   are sent as "555 5.7.1 ECONFRI 402 ...".  Payment is x402
+   version 2 ("exact" scheme, EIP-3009 authorizations [EIP3009]),
+   USDC on the Base Sepolia test network, settled through public
+   facilitators with failover.  A reference sending agent
+   implements Section 6.2.1.
+
+   Results to December 2026:
+
+   -  The challenge reached senders through Gmail, Postfix and a
+      Microsoft 365 tenant behind a filtering gateway.  The
+      gateway kept the full reply in the SMTP transcript but
+      shortened the summary line and rewrote the URI through its
+      link scanner (Section 5.1).
+
+   -  A person paid from a bounce with a browser wallet.  The held
+      message was released 5.5 seconds after payment and
+      delivered once.
+
+   -  A sending service paid in a signed request (Section 6.2.1),
+      refused forged challenges, backscatter and URIs on
+      look-alike hosts, and the endpoint refused unsigned payment
+      for its domain.  A resend after payment was discarded
+      without affecting the release.
+
+   -  A domain spoofed through its own SPF record received no
+      challenge and no change to its reputation (Section 4.4).
+
+   -  Payments of 0.0003 to 0.014 USD settled, with the
+      facilitator paying the network fee.  One public facilitator
+      ran out of funds for fees during the tests: a receiver
+      should not depend on a single settlement service.
+
+   -  A two-week shadow period on a production domain, measuring
+      whether legitimate mail stays free, was under way.
 
 
 11.  Security Considerations
@@ -657,11 +928,12 @@ Table of Contents
 11.4.  Economic Denial of Service
 
    An attacker could pay to deliver messages solely to generate
-   spam complaints and lower a target sender's reputation.  This
-   attack is expensive (the attacker must pay the gate fee for
-   each message) and SHOULD be mitigated by requiring that
-   reputation decreases from complaints are proportional to the
-   sender's actual sending volume, not individual events.
+   spam complaints and lower a target sender's reputation, or
+   complain about a large sender's mail from a few mailboxes.
+   Complaints SHOULD count as a rate over the sender's volume to
+   the complaining recipient's domain, deduplicated per recipient,
+   so that one recipient domain can move a sender's reputation by
+   only a bounded amount.
 
 11.5.  Privacy
 
@@ -669,6 +941,14 @@ Table of Contents
    Receiving MTAs SHOULD NOT share reputation scores with third
    parties without explicit consent.  The challenge URI SHOULD
    NOT embed the recipient address in plaintext.
+
+   The token is a hash of values that are often guessable (Section
+   7.4), so anyone who guesses them can compute it.  A payment
+   endpoint that answers differently for held, paid and unknown
+   tokens, or that shows held messages to anyone with the token,
+   reveals who is writing to whom and how the sender scores.  The
+   per-challenge secret and uniform responses of Section 6.1
+   prevent this, and the endpoint SHOULD rate-limit requests.
 
 11.6.  Payment-Request Fraud
 
@@ -706,12 +986,31 @@ Table of Contents
 
    (d)  The challenge URI host MUST be within the recipient's
         domain (Section 6.1), so a request pointing anywhere else
-        is not genuine.
+        is not genuine.  Software MUST check this against the
+        token's recipient.  A person may not be able to: a sending
+        system can rewrite the URI in a bounce (Section 5.1), so
+        the page itself, served from the recipient's domain and
+        asking only for the request in (g), is what a person can
+        check.
 
    (e)  A challenge MUST NOT exceed ECONFRI-MAX-PRICE, defined as
         1 USD or its equivalent at the time of the challenge.  A
         payer MUST refuse a larger challenge.  A request for more
         than this is not genuine.
+
+   (f)  A refund (Section 6.3) is never requested, claimed or
+        announced by email; it arrives at the paying address
+        unprompted.  Any message inviting someone to claim an
+        ECONFRI refund is not genuine.
+
+   (g)  The only genuine payment request is a single transfer of
+        the quoted amount to the receiver's published payee
+        (Section 6.2).  A request to approve a token allowance, or
+        to sign anything else, is not genuine.  Moving payment
+        from cards to wallets removes card capture, but it changes
+        the target of phishing rather than removing it: a
+        look-alike page can ask a wallet to sign.  Direct payment
+        (Section 6.2.2) therefore remains transitional.
 
 11.7.  Payer Requirements
 
@@ -725,6 +1024,9 @@ Table of Contents
 
    -  recompute the token from the queued message (Section 7.4)
       and refuse a challenge whose token does not match;
+
+   -  match every message in the quote it pays (Section 6.2) to
+      mail it sent, and pay only for those, or for a subset;
 
    -  apply the checks in Section 11.6 (d) and (e).
 
@@ -802,9 +1104,24 @@ Table of Contents
       their users' bounces.
 
    -  Implementations SHOULD stop offering direct payment if
-      forged ECONFRI payment requests are observed in use.
+      forged ECONFRI payment requests, or captured payment
+      signatures, are observed in use.
 
-   Measured validation is future work.
+   Measured validation of these risks at scale is future work;
+   functional results are in Section 10.5.
+
+11.9.  Paid Delivery and Laundering
+
+   Payment must not turn mail the receiver would otherwise refuse
+   into trusted mail.  A receiving MTA MUST NOT challenge a message
+   that its content checks (phishing findings, quarantine or block
+   rules) would reject or quarantine; it applies those outcomes
+   instead.  A receiver that delivers a released message from its
+   own domain (Section 6.3) gives it that domain's authentication,
+   so it MUST keep the original sender identifiable to the
+   recipient (for example in Reply-To and an original-sender
+   field), MUST carry its verdict on the message, and MUST NOT let
+   the original sender's display name imitate an address.
 
 
 12.  IANA Considerations
@@ -819,8 +1136,10 @@ Table of Contents
    Reference:          [this document]
    Parameters:         threshold, floor (both optional)
    Additional verbs:   none
-   Added behavior:     450 responses at RCPT TO with challenge
-                       URIs for senders below reputation threshold
+   Added behavior:     Rejection replies carrying the ECONFRI
+                       challenge text (Section 5.1) for senders
+                       below the reputation threshold, at RCPT TO
+                       or after DATA
 
 12.2.  SMTP Enhanced Status Code Registration
 
@@ -901,6 +1220,10 @@ Table of Contents
               Authentication, Reporting, and Conformance (DMARC)",
               RFC 7489, DOI 10.17487/RFC7489, March 2015.
 
+   [RFC7942]  Sheffer, Y. and A. Farrel, "Improving Awareness of
+              Running Code: The Implementation Status Section",
+              BCP 205, RFC 7942, DOI 10.17487/RFC7942, July 2016.
+
    [RFC8617]  Andersen, K., Long, B., Blank, S., Ed., and
               M. Kucherawy, Ed., "The Authenticated Received
               Chain (ARC) Protocol", RFC 8617,
@@ -916,6 +1239,14 @@ Table of Contents
 
    [X402]     x402 Foundation, "x402: An open protocol for internet-
               native payments", <https://www.x402.org/>.
+
+   [EIP3009]  Ethereum Improvement Proposals, "EIP-3009: Transfer
+              With Authorization",
+              <https://eips.ethereum.org/EIPS/eip-3009>.
+
+   [CAIP2]    Chain Agnostic Improvement Proposals, "CAIP-2:
+              Blockchain ID Specification",
+              <https://chainagnostic.org/CAIPs/caip-2>.
 
    [HASHCASH] Back, A., "Hashcash - A Denial of Service
               Counter-Measure", August 2002,
@@ -959,7 +1290,7 @@ A.1.  Unknown Sender (Accepted)
       C: QUIT
       S: 221 2.0.0 Bye
 
-A.2.  Low-Reputation Sender (Challenged)
+A.2.  Low-Reputation Sender (Challenged, Temporary Profile)
 
       S: 220 mx.example.com ESMTP cloud-smtp
       C: EHLO mail.spammer.net
@@ -969,11 +1300,14 @@ A.2.  Low-Reputation Sender (Challenged)
       C: MAIL FROM:<offers@spammer.net>
       S: 250 2.1.0 OK
       C: RCPT TO:<alice@example.com>
-      S: 450 4.7.30 https://mx.example.com/econfri?t=a229c8d2303
+      S: 450 4.7.30 ECONFRI 402 price=0.000631 USD
+         token=a229c8...d2303
+         pay=https://pay.example.com/t/a229c8...d2303
       C: QUIT
       S: 221 2.0.0 Bye
 
-      [Human visits URL, pays $0.000631 (score 40), token marked as paid]
+      [The sending service, or a person from the bounce, pays
+       $0.000631 (score 40); the token is marked as paid]
 
       S: 220 mx.example.com ESMTP cloud-smtp
       C: EHLO mail.spammer.net
@@ -1006,6 +1340,53 @@ A.3.  Very Low Reputation (Rejected Without Challenge)
       S: 450 4.7.31
       C: QUIT
       S: 221 2.0.0 Bye
+
+A.4.  Hold-and-Release Profile (Challenged, Then Paid)
+
+   The receiver decides after DATA, holds the message and rejects
+   it with the challenge text (long lines are wrapped here):
+
+      C: MAIL FROM:<sales@sender.example>
+      S: 250 2.1.0 OK
+      C: RCPT TO:<alice@example.com>
+      S: 250 2.1.5 OK
+      C: DATA
+      S: 354 Start mail input
+      C: Subject: Quote for your project
+      C: ...
+      C: .
+      S: 554 5.7.30 ECONFRI 402 price=0.000631 USD
+         token=8ea8484fdbaaead1e909eadac69c6dc984dad276c3f543c826a2
+         00782292106b pay=https://pay.example.com/t/8ea8484f...106b
+
+   The sending service recomputes the token from its queued
+   message, matches it, asks its user, then fetches the quote:
+
+      GET /t/8ea8484f...106b HTTP/1.1
+      Host: pay.example.com
+      Accept: application/json
+
+      HTTP/1.1 402 Payment Required
+      PAYMENT-REQUIRED: <base64 x402 payment requirements>
+
+   and pays it in a request signed with its published key:
+
+      POST /t/8ea8484f...106b/pay HTTP/1.1
+      Host: pay.example.com
+      PAYMENT-SIGNATURE: <base64 x402 payment>
+      Signature-Input: sig1=("@method" "@target-uri"
+         "payment-signature");created=1796564014;
+         keyid="s1._econfri.sender.example";alg="ed25519"
+      Signature: sig1=:<base64 Ed25519 signature>:
+
+      HTTP/1.1 200 OK
+
+   The receiver delivers the held message.  If the sending MTA
+   later resends it, the resend is accepted and discarded:
+
+      C: DATA
+      ...
+      S: 250 2.0.0 OK
 
 
 Appendix B.  Cost Function Reference
