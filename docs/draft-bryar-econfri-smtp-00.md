@@ -336,15 +336,31 @@ Table of Contents
    sender more than that.  Once the sender has history, its
    reputation (Section 4.1) decides instead.
 
-   The allowance is local policy.  A receiver SHOULD publish it in
-   its receiver policy record (Section 6.4), so that a sending
-   provider can tell a receiver applying its published allowance
-   from one charging authenticated first contact unfairly (Section
-   11.8).  It SHOULD be large enough that a person or business
-   writing to new contacts at a domain in the ordinary course is
-   not challenged; receivers SHOULD set it from their own
-   measurement of first-contact volume from senders later found to
-   be legitimate.
+   The allowance SHOULD scale with the size of the receiving
+   domain.  Writing to 20 new people is ordinary at a domain of
+   thousands of mailboxes and is a campaign at a business of 45.  A
+   receiver SHOULD compute it as a share of its mailboxes, with a
+   floor and a ceiling:
+
+      allowance = min(ceiling, max(floor, ceil(share * mailboxes)))
+
+   The share, floor and ceiling are local policy; receivers SHOULD
+   set them from their own measurement of first-contact volume from
+   senders later found to be legitimate.
+
+   Messages to addresses the receiving domain publishes for first
+   contact (for example "sales@" or "info@", or addresses listed on
+   its web site) SHOULD NOT count toward the allowance: they are
+   how an introduction should reach a small organization.  Messages
+   to addresses that do not exist MUST count, so that guessing
+   addresses exhausts the allowance quickly.
+
+   A receiver SHOULD publish its floor in its receiver policy record
+   (Section 6.4) as a guaranteed minimum, so that a sending provider
+   can tell a receiver applying its allowance from one charging
+   authenticated first contact unfairly (Section 11.8).  It does
+   not publish the computed allowance, which would reveal the
+   approximate number of its mailboxes.
 
 
 5.  Challenge Response Format
@@ -717,8 +733,10 @@ Table of Contents
            ECONFRI-MAX-PRICE (Section 11.6 (e)).  Default and upper
            bound: ECONFRI-MAX-PRICE.
 
-   fc:     The first-contact allowance (Section 4.5), as
-           "<recipients>/<hours>", e.g. "fc=20/24".
+   fc:     The guaranteed floor of the first-contact allowance
+           (Section 4.5), as "<recipients>/<hours>", e.g.
+           "fc=2/24".  The receiver's actual allowance may be
+           higher.
 
    s:      Selectors of the keys it signs payment requests with,
            separated by commas.  When present, every challenge from
@@ -1282,14 +1300,14 @@ Table of Contents
 
    -  A receiving MTA SHOULD NOT challenge a sender that passes
       DMARC [RFC7489] and of which it holds no negative history,
-      while the sender is within the receiver's published
-      first-contact allowance (Section 4.5).  An honest receiver
+      while the sender is within the floor of its first-contact
+      allowance published in the receiver policy record (Section
+      4.5).  An honest receiver
       can always meet this, and a sending provider knows how many
       distinct recipients at the domain it has written to, so a
       provider that sees authenticated first contacts challenged
-      within the allowance, or a receiver that publishes no
-      allowance or a very small one, has evidence of a toll
-      receiver.
+      within the published floor, or a receiver that publishes no
+      floor or a floor of zero, has evidence of a toll receiver.
 
    -  Sending providers SHOULD track the share of their users'
       authenticated mail that each receiving domain challenges,
