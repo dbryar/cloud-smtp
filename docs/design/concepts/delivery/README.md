@@ -45,6 +45,8 @@ The mail store reads this type through its git dependency on `edge_mail_core`, s
 - **`rcpt`** is the address as received. Feedback events and allow and block lists use it.
 - **`messageId` and `keys`** are what a feedback event needs (`feedback::Event::with_keys`). `keys` are already checked: the sender's domain is only included when the mail was signed by it.
 - **Released mail** (paid after a 402) has `released: true` and the original message, not the copy rewritten for `send_email`, so it keeps its From, DKIM and authentication results.
+- **Catch-all** is an alias with local part `*` naming a collector (owner, 2026-12-07). In API mode an address nobody has is accepted only when that collector exists; an exact alias or address always wins over it.
+- **Off-domain aliases** (an alias whose target is outside our domains) are a pre-storage route, not the store's job, and come in the next version.
 - **The store owns** deleting `stage/` copies after ingest, an R2 lifecycle backstop on `stage/`, and the dead-letter queue, which Cloudflare configures on the consumer.
 
 ## Test domain (Round 3)
