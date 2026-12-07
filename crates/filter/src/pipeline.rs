@@ -5,7 +5,7 @@
 use crate::deliver::{self, VerdictHeaders};
 use crate::store::{self, Directory};
 use crate::{challenge, spamhaus};
-use edge_mail_core::auth::{self, AuthResults};
+use edge_mail_core::auth::AuthResults;
 use edge_mail_core::config::{self, Config};
 use edge_mail_core::feedback::{self, Event};
 use edge_mail_core::greylist::{self, Check};
@@ -15,10 +15,9 @@ use edge_mail_core::rules::{self, Action};
 use edge_mail_core::token::HoldResult;
 use edge_mail_core::trust::{self, TrustScore, UserOverride};
 use edge_mail_core::verdict::{self, RuleHit, Verdict};
-use edge_mail_core::{gate, lists};
+use edge_mail_core::{gate, handoff, lists};
 use mail_parser::MessageParser;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use worker::{Date, Env, ForwardableEmailMessage, Result};
 
 /// The one reject text, for unknown recipients, rule blocks and low scores alike, so a
@@ -77,6 +76,18 @@ struct Analysis {
     score: Option<f64>,
 }
 
+impl Analysis {
+    /// The hand-off facts for delivering to `rcpt`.
+    fn facts<'a>(&'a self, rcpt: &'a str, summary: &'a serde_json::Value) -> deliver::Facts<'a> {
+        deliver::Facts {
+            rcpt,
+            message_id: &self.message_id,
+            keys: self.identity.keys(),
+            verdict: summary,
+        }
+    }
+}
+
 pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> {
     let now = now_secs();
     let cfg = load_config(env).await;
@@ -91,8 +102,18 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
         message.set_reject(GENERIC_REJECT);
         return Ok(());
     };
-    let raw = message.raw_bytes().await?;
     let shadow = domain.shadow();
+    if shadow && !dir.known {
+        // Shadow mode delivers everything else, but there's no mailbox to deliver this
+        // to. Enforce mode greylists it first, like a real mailbox (see `verdict::early`).
+        log(
+            "unknown_recipient",
+            &serde_json::json!({ "from": from, "to": to, "mode": "shadow" }),
+        );
+        message.set_reject(GENERIC_REJECT);
+        return Ok(());
+    }
+    let raw = message.raw_bytes().await?;
 
     let a = match analyse(env, &cfg, &dir, &from, &to, &raw, now, shadow).await {
         Ok(a) => a,
@@ -100,16 +121,15 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
             // Shadow mode must never lose mail: deliver unscored.
             worker::console_error!("shadow: analysis failed for {to}, delivering: {e}");
             let headers = vec![("X-Edge-Mail-Shadow", format!("error; {e}"))];
-            deliver::deliver(
-                message,
-                env,
-                &domain,
-                &dir,
-                &raw,
-                &headers,
-                &serde_json::json!({ "error": e.to_string() }),
-            )
-            .await?;
+            let parsed = MessageParser::default().parse_headers(&raw);
+            let id = Identity::from_message(&from, handoff::trusted_auth(parsed.as_ref()).as_ref());
+            let facts = deliver::Facts {
+                rcpt: &to,
+                message_id: &handoff::message_id(parsed.as_ref(), &raw),
+                keys: id.keys(),
+                verdict: &serde_json::json!({ "error": e.to_string() }),
+            };
+            deliver::deliver(message, env, &domain, &dir, &raw, &headers, facts).await?;
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -119,7 +139,16 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
     let outcome = if shadow {
         let mut headers = verdict_headers(&a);
         headers.push(("X-Edge-Mail-Shadow", shadow_label(&a)));
-        let done = deliver::deliver(message, env, &domain, &dir, &raw, &headers, &summary).await?;
+        let done = deliver::deliver(
+            message,
+            env,
+            &domain,
+            &dir,
+            &raw,
+            &headers,
+            a.facts(&to, &summary),
+        )
+        .await?;
         log(
             "shadow",
             &serde_json::json!({ "from": from, "to": to, "analysis": summary, "done": done }),
@@ -211,7 +240,17 @@ async fn act(
             }
         }
         Verdict::Deliver { .. } => {
-            deliver::deliver(message, env, domain, dir, raw, &verdict_headers(a), summary).await
+            let headers = verdict_headers(a);
+            deliver::deliver(
+                message,
+                env,
+                domain,
+                dir,
+                raw,
+                &headers,
+                a.facts(to, summary),
+            )
+            .await
         }
     }
 }
@@ -233,28 +272,11 @@ async fn analyse(
     } else {
         parser.parse_headers(raw)
     };
-    let ar: Vec<String> = parsed
-        .as_ref()
-        .map(|m| {
-            m.headers()
-                .all("Authentication-Results")
-                .map(|h| String::from_utf8_lossy(h.raw_value()).into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    let auth = auth::parse_trusted(&ar);
+    let auth = handoff::trusted_auth(parsed.as_ref());
     let identity = Identity::from_message(from, auth.as_ref());
     let dmarc_pass = auth.as_ref().and_then(|a| a.dmarc.as_deref()) == Some("pass");
     let remote_ip = auth.as_ref().and_then(|a| a.remote_ip.clone());
-    let message_id = parsed
-        .as_ref()
-        .and_then(|m| m.message_id())
-        .map(|id| format!("<{id}>"))
-        .unwrap_or_else(|| {
-            let mut h = Sha256::new();
-            h.update(raw);
-            format!("noid:{}", hex::encode(h.finalize()))
-        });
+    let message_id = handoff::message_id(parsed.as_ref(), raw);
     let token_mta = identity
         .mta_domain
         .clone()
@@ -276,7 +298,9 @@ async fn analyse(
         || rep.domain.is_some()
         || rep.composite.is_some()
         || user_override == Some(UserOverride::Allowed);
-    let greylist = if cfg.greylist.enabled && !known && dir.known {
+    // Greylisted whether or not the recipient exists, so a defer never tells a sender
+    // which mailboxes are real.
+    let greylist = if cfg.greylist.enabled && !known {
         greylist_step(
             env,
             cfg,

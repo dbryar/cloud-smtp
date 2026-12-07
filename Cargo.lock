@@ -177,6 +177,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "idna",
+ "mail-parser",
  "psl",
  "serde",
  "serde_json",
@@ -201,6 +202,7 @@ name = "edge-mail-pay"
 version = "0.1.0"
 dependencies = [
  "edge-mail-core",
+ "mail-parser",
  "serde",
  "serde_json",
  "wasm-bindgen",

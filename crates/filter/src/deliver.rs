@@ -2,10 +2,22 @@
 //! Design: `docs/design/concepts/delivery/README.md`.
 
 use crate::store::{Directory, Domain};
+use edge_mail_core::handoff::Delivery;
+use edge_mail_core::identity::Keys;
 use worker::{Date, Env, ForwardableEmailMessage, Headers, Result};
 
 /// `X-` headers recording the verdict, added on the forward path.
 pub type VerdictHeaders = Vec<(&'static str, String)>;
+
+/// What the mail store needs to send feedback for a message (API mode).
+pub struct Facts<'a> {
+    /// The recipient as received.
+    pub rcpt: &'a str,
+    pub message_id: &'a str,
+    pub keys: Keys,
+    /// The filter's analysis, passed along for display and debugging.
+    pub verdict: &'a serde_json::Value,
+}
 
 pub async fn deliver(
     message: &ForwardableEmailMessage,
@@ -14,11 +26,11 @@ pub async fn deliver(
     dir: &Directory,
     raw: &[u8],
     headers: &VerdictHeaders,
-    verdict: &serde_json::Value,
+    facts: Facts<'_>,
 ) -> Result<String> {
     match domain.delivery_mode.as_str() {
         "forward" => forward(message, domain, &dir.resolved, dir.via_alias, headers).await,
-        "api" => stage(message, env, &dir.resolved, raw, verdict).await,
+        "api" => stage(message, env, &dir.resolved, raw, facts).await,
         other => Err(worker::Error::RustError(format!(
             "domain {} has unknown delivery mode {other}",
             domain.name
@@ -26,11 +38,12 @@ pub async fn deliver(
     }
 }
 
-/// Where forward mode sends mail for `resolved`. An alias names its destination outright;
-/// anything else goes through the domain's template (`{local}`, `{domain}`), which may
-/// also be a fixed catch-all address.
+/// Where mail for `resolved` goes. In API mode that's the mailbox itself: the domain's
+/// `delivery_target` names the store, not an address. In forward mode an alias names its
+/// destination outright, and anything else goes through the domain's template
+/// (`{local}`, `{domain}`), which may also be a fixed catch-all address.
 pub fn destination(domain: &Domain, resolved: &str, via_alias: bool) -> String {
-    if via_alias {
+    if via_alias || domain.delivery_mode == "api" {
         return resolved.to_string();
     }
     let (local, dom) = resolved.rsplit_once('@').unwrap_or((resolved, ""));
@@ -69,12 +82,12 @@ async fn stage(
     env: &Env,
     resolved: &str,
     raw: &[u8],
-    verdict: &serde_json::Value,
+    facts: Facts<'_>,
 ) -> Result<String> {
     let now = Date::now().as_millis();
     let key = format!(
         "stage/{now}-{}.eml",
-        verdict["token"]
+        facts.verdict["token"]
             .as_str()
             .map_or("x", |t| &t[..t.len().min(16)])
     );
@@ -82,15 +95,57 @@ async fn stage(
         .put(&key, raw.to_vec())
         .execute()
         .await?;
-    let body = serde_json::json!({
-        "v": 1,
-        "from": message.from(),
-        "to": resolved,
-        "rawSize": message.raw_size(),
-        "rawKey": key,
-        "receivedAt": now / 1000,
-        "verdict": verdict,
-    });
+    let body = Delivery {
+        v: 1,
+        from: message.from().trim().to_ascii_lowercase(),
+        to: resolved.to_string(),
+        rcpt: facts.rcpt.to_string(),
+        message_id: facts.message_id.to_string(),
+        raw_size: raw.len() as u64,
+        raw_key: key.clone(),
+        received_at: now / 1000,
+        keys: facts.keys,
+        released: false,
+        verdict: facts.verdict.clone(),
+    };
     env.queue("DELIVER_QUEUE")?.send(body).await?;
     Ok(format!("staged {key}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn domain(mode: &str, target: &str) -> Domain {
+        Domain {
+            name: "example.org".into(),
+            delivery_mode: mode.into(),
+            delivery_target: target.into(),
+            filter_mode: "enforce".into(),
+            catch_all: 0.0,
+        }
+    }
+
+    #[test]
+    fn api_mode_delivers_to_the_mailbox_not_the_target_name() {
+        let d = domain("api", "storage");
+        assert_eq!(
+            destination(&d, "dan+receipts@example.org", false),
+            "dan+receipts@example.org"
+        );
+        assert_eq!(destination(&d, "dan@example.org", true), "dan@example.org");
+    }
+
+    #[test]
+    fn forward_mode_uses_the_template_unless_aliased() {
+        let d = domain("forward", "{local}@legacy.example.net");
+        assert_eq!(
+            destination(&d, "dan@example.org", false),
+            "dan@legacy.example.net"
+        );
+        assert_eq!(
+            destination(&d, "someone@elsewhere.example", true),
+            "someone@elsewhere.example"
+        );
+    }
 }

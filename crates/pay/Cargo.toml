@@ -15,6 +15,7 @@ worker = { workspace = true, features = ["d1", "queue"] }
 edge-mail-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
+mail-parser.workspace = true
 wasm-bindgen.workspace = true
 
 [lints]

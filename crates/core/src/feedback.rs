@@ -36,7 +36,19 @@ impl Event {
         id: &Identity,
         at: u64,
     ) -> Self {
-        let keys = id.keys();
+        Self::with_keys(message_id, recipient, outcome, source, id.keys(), at)
+    }
+
+    /// An event for reputation keys already worked out, such as those a mail store reads
+    /// from a [`crate::handoff::Delivery`].
+    pub fn with_keys(
+        message_id: &str,
+        recipient: &str,
+        outcome: Outcome,
+        source: &str,
+        keys: crate::identity::Keys,
+        at: u64,
+    ) -> Self {
         Self {
             v: 1,
             message_id: message_id.to_string(),

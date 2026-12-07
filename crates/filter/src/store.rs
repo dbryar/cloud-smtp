@@ -72,7 +72,8 @@ pub async fn directory(env: &Env, rcpt: &str) -> Result<Directory> {
             )?,
             stmt(
                 &db,
-                "SELECT target FROM aliases WHERE domain = ?1 AND local_part = ?2",
+                "SELECT local_part, target FROM aliases \
+                 WHERE domain = ?1 AND local_part IN (?2, '*')",
                 &[s(domain), s(base)],
             )?,
             stmt(
@@ -89,6 +90,7 @@ pub async fn directory(env: &Env, rcpt: &str) -> Result<Directory> {
     }
     #[derive(Deserialize)]
     struct Alias {
+        local_part: String,
         target: String,
     }
     #[derive(Deserialize)]
@@ -99,7 +101,11 @@ pub async fn directory(env: &Env, rcpt: &str) -> Result<Directory> {
     }
     let domain_row = r[0].results::<Domain>()?.into_iter().next();
     let address = !r[1].results::<Hit>()?.is_empty();
-    let alias = r[2].results::<Alias>()?.into_iter().next();
+    let aliases: Vec<(String, String)> = r[2]
+        .results::<Alias>()?
+        .into_iter()
+        .map(|a| (a.local_part, a.target))
+        .collect();
     let lists = r[3]
         .results::<ListRow>()?
         .into_iter()
@@ -109,18 +115,123 @@ pub async fn directory(env: &Env, rcpt: &str) -> Result<Directory> {
             block: l.kind == "block",
         })
         .collect();
-    let known = domain_row
-        .as_ref()
-        .is_some_and(|d| d.catch_all != 0.0 || address || alias.is_some());
+    let r = resolve(domain_row.as_ref(), rcpt, address, &aliases);
     Ok(Directory {
         domain: domain_row,
-        known,
-        via_alias: alias.is_some(),
-        resolved: alias
-            .map(|a| a.target.to_ascii_lowercase())
-            .unwrap_or_else(|| rcpt.to_string()),
+        known: r.known,
+        via_alias: r.via_alias,
+        resolved: r.resolved,
         lists,
     })
+}
+
+#[derive(Debug, PartialEq)]
+struct Resolved {
+    known: bool,
+    via_alias: bool,
+    resolved: String,
+}
+
+/// Where mail for `rcpt` goes, strongest match first: an alias for the local part, the
+/// address itself, then the domain's catch-all. A catch-all is an alias with local part
+/// `*` naming a collector, as in Modoboa, so in API mode mail only reaches the store for
+/// an address nobody has when a collector is configured. The older `catch_all` flag
+/// (every local part exists, delivered through the forward template) applies to forward
+/// mode only.
+fn resolve(
+    domain: Option<&Domain>,
+    rcpt: &str,
+    address: bool,
+    aliases: &[(String, String)],
+) -> Resolved {
+    let alias = |exact: bool| {
+        aliases
+            .iter()
+            .find(|(local, _)| (local == "*") != exact)
+            .map(|(_, target)| target.to_ascii_lowercase())
+    };
+    let to_alias = |target: String| Resolved {
+        known: true,
+        via_alias: true,
+        resolved: target,
+    };
+    let as_is = |known: bool| Resolved {
+        known,
+        via_alias: false,
+        resolved: rcpt.to_string(),
+    };
+    let Some(d) = domain else {
+        return as_is(false);
+    };
+    if let Some(t) = alias(true) {
+        return to_alias(t);
+    }
+    if address {
+        return as_is(true);
+    }
+    if let Some(t) = alias(false) {
+        return to_alias(t);
+    }
+    as_is(d.catch_all != 0.0 && d.delivery_mode == "forward")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn domain(mode: &str, catch_all: bool) -> Domain {
+        Domain {
+            name: "example.org".into(),
+            delivery_mode: mode.into(),
+            delivery_target: "storage".into(),
+            filter_mode: "enforce".into(),
+            catch_all: if catch_all { 1.0 } else { 0.0 },
+        }
+    }
+
+    fn al(local: &str, target: &str) -> (String, String) {
+        (local.into(), target.into())
+    }
+
+    #[test]
+    fn exact_alias_then_address_then_collector() {
+        let d = domain("api", false);
+        let both = [
+            al("*", "collector@example.org"),
+            al("sales", "dan@example.org"),
+        ];
+        let r = resolve(Some(&d), "sales@example.org", false, &both);
+        assert_eq!((r.known, r.resolved.as_str()), (true, "dan@example.org"));
+
+        let star = [al("*", "collector@example.org")];
+        let r = resolve(Some(&d), "dan+x@example.org", true, &star);
+        assert_eq!(
+            (r.known, r.via_alias, r.resolved.as_str()),
+            (true, false, "dan+x@example.org"),
+            "a real mailbox never goes to the collector"
+        );
+
+        let r = resolve(Some(&d), "nobody@example.org", false, &star);
+        assert_eq!(
+            (r.known, r.resolved.as_str()),
+            (true, "collector@example.org")
+        );
+    }
+
+    #[test]
+    fn api_mode_needs_a_collector_for_unknown_addresses() {
+        let r = resolve(Some(&domain("api", true)), "nobody@example.org", false, &[]);
+        assert!(!r.known, "the catch_all flag alone never reaches the store");
+        let r = resolve(
+            Some(&domain("forward", true)),
+            "nobody@example.org",
+            false,
+            &[],
+        );
+        assert!(r.known, "forward mode keeps the flag");
+        let r = resolve(None, "a@unhosted.example", true, &[]);
+        assert!(!r.known);
+    }
 }
 
 /// Stored reputation for every identity of one message, plus the recipient's rules.
