@@ -100,7 +100,7 @@ The payment endpoint (`/t/{token}`) answers `402 Payment Required` in the x402 s
 
 If enough domains sit behind an economic gate, spam stops being a business. That is the goal: not a better filter, but a world where bulk unsolicited mail no longer pays.
 
-The proposal is written up as an [IETF Internet-Draft](docs/draft-bryar-econfri-smtp-00.md), to be updated with the Email Routing profile proven here (phase 8).
+The proposal is written up as an [IETF Internet-Draft](docs/draft-bryar-econfri-smtp-00.txt), to be updated with the Email Routing profile proven here (phase 8).
 
 ## What this repo contains
 
@@ -132,7 +132,7 @@ The Wrangler configs are generated from committed templates, so each deployment 
 
 - **[Whitepaper](docs/whitepaper.md)**: the full argument, prior art and game theory
 - **[Concept](docs/concept.md)**: economic ingress control (the problem, the design, how it works)
-- **[IETF Internet-Draft](docs/draft-bryar-econfri-smtp-00.md)**: the ECONFRI SMTP extension
+- **[IETF Internet-Draft](docs/draft-bryar-econfri-smtp-00.txt)**: the ECONFRI SMTP extension. Source: [kramdown-rfc](docs/draft-bryar-econfri-smtp.md), built by `scripts/build-draft.sh`
 - **[Design status](docs/design/STATUS.md)**: the current design, decisions, spike results and open questions
 
 An earlier Go implementation (a standalone SMTP server) was removed after the Rust rewrite. It's in the git history: `git show 52a8260:legacy/go/README.md`.
