@@ -112,7 +112,7 @@ Steps 1 to 4 are built; nothing changes in production until it's switched on, an
 
 | Test | Result |
 |---|---|
-| V1 | ⏳ Partly. On 2026-12-08 `c=` survived Cloudflare's `setReject` intact in the SMTP reply the sending agent read itself. Not yet checked: the DSNs relayed by Gmail, Postfix and M365 behind Proofpoint |
+| V1 | ✅ Accepted 2026-12-08 (owner) on earlier evidence. `c=` survived Cloudflare's `setReject` intact in the live SMTP reply. The relayed DSNs weren't re-run: `c=` is part of the same reply text that H3 and H4 already carried through Gmail, M365 behind Proofpoint and the legacy Postfix server, and the line stays within the 512-octet limit those tests covered |
 | V2 | ✅ Passed 2026-12-08, live, with the records published (`t=y`) on both test zones. The reference agent's mail, scored into the challenge band, got a 402 with `c=`. `check-request` found the key at `pay1._econfri-pay.<domain>` and all five checks passed. Changing one character of `c=` failed check 2, as did removing `c=`. A payee swapped as a proxying page would ask failed check 4: this case ran as a standalone script against the live 402; the agent's own code path for it is unit-tested. Mail it didn't send and unsigned requests from an `s=` domain are refused in the agent (matching and the `s=` cache) |
 | V3 | ⏸️ Not run live. `max` enforcement is unit-tested (`token::a_hold_past_max_is_refused_and_the_quote_stays`) |
 
