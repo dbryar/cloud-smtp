@@ -23,10 +23,11 @@ Abstract
 
    The extension introduces the ESMTP service keyword "ECONFRI"
    (Economic Friction), a structured challenge text carried in SMTP
-   rejection replies and signed by the receiver, DNS records with
-   which a receiving domain publishes its price limits and keys and
-   a sending service declares that it pays for its own mail, and a
-   token-based payment and release mechanism.
+   rejection replies, a payment request signed by the receiver and
+   bound to the challenge, DNS records with which a receiving domain
+   publishes its price limits and signing keys and a sending service
+   declares that it pays for its own mail, and a token-based payment
+   and release mechanism.
 
 Status of This Memo
 
@@ -331,50 +332,23 @@ Table of Contents
    "ECONFRI 402" anywhere in the reply and read the fields from
    there.
 
-   A receiver that publishes challenge-signing keys (Section 6.4)
-   appends three more fields:
+   A receiver that signs its payment requests (Section 6.5)
+   appends one more field:
 
-      exp=<expiry> k=<selector> sig=<signature>
+      c=<code-challenge>
 
-   expiry:    The token's expiry (Section 7.2) as an integer count
-              of seconds since 1970-01-01T00:00:00Z.
+   code-challenge: The SHA-256 of a code verifier, base64url-encoded
+              without padding (43 characters), as in PKCE [RFC7636].
+              The code verifier is 32 random octets the receiver
+              generates for this challenge and keeps.  It appears
+              only in the signed payment request (Section 6.5),
+              never in the reply.
 
-   selector:  The selector of the signing key, published at
-              "<selector>._econfri-pay.<recipient-domain>".
-
-   signature: An Ed25519 [RFC8032] signature, base64url-encoded
-              without padding (86 characters), over the octets of:
-
-        "ECONFRI1-challenge" LF
-        token LF
-        message-id-hash LF
-        amount LF
-        currency LF
-        expiry LF
-        uri
-
-              where LF is %x0A, the other fields are exactly as they
-              appear in the reply, and message-id-hash is the
-              lowercase hexadecimal SHA-256 of the message's
-              Message-ID field value with surrounding whitespace
-              removed, or the empty string when there is none or
-              the reply is sent before DATA (Section 5.2).
-
-   The signed fields are not repeated in the reply beyond what is
-   already there: the envelope tuple is bound through the token
-   (Section 7.4), the message through its Message-ID, and the
-   recipient domain through the key's location.  A sender rebuilds
-   them from its own copy of the message, as a DKIM verifier does,
-   so the reply carries no subject or address it did not already
-   know.  The challenge with these fields stays well within 512
-   octets.
-
-   A signature proves that the recipient's domain issued this
-   challenge for this message at this price.  Software can check it
-   before it follows any URI, which matters because the URI in a
-   bounce may have been rewritten (below), and a payer holds the
-   signed quote as evidence in a refund or pricing dispute
-   (Section 11.8).
+   The code challenge ties a payment request to this SMTP
+   transaction: only the party that wrote the reply can later
+   produce a verifier that hashes to it, and only the sender's side
+   (its MTA, and the delivery status notification it generates) has
+   seen the reply.
 
    Sending systems may reformat the reply when they report it to a
    person: filtering gateways have been observed to shorten the
@@ -694,9 +668,10 @@ Table of Contents
            ECONFRI-MAX-PRICE (Section 11.6 (e)).  Default and upper
            bound: ECONFRI-MAX-PRICE.
 
-   s:      Selectors of the keys it signs challenges with, separated
-           by commas.  When present, every challenge from this
-           domain is signed (Section 5.1).
+   s:      Selectors of the keys it signs payment requests with,
+           separated by commas.  When present, every challenge from
+           this domain carries a code challenge (Section 5.1) and
+           every payment request is signed (Section 6.5).
 
    t:      "y" when the domain is testing: payers SHOULD report a
            failed check rather than act on it.
@@ -705,6 +680,9 @@ Table of Contents
    "<selector>._econfri-pay.<recipient-domain>".  They are in their
    own name space, not under "_econfri.", so a receiving MTA's key
    can never sign a payment as a sending service, and the reverse.
+   A key record for a receiver MAY instead be published as a JSON
+   Web Key Set at "https://pay.<recipient-domain>/.well-known/
+   econfri/jwks.json"; a payer that finds both uses the DNS record.
 
    The published "max" is a commitment.  A receiving MTA MUST NOT
    issue a challenge above it and MUST reject a message without a
@@ -717,20 +695,72 @@ Table of Contents
    one, except that a "flat" domain MUST NOT charge more than
    "base" per message.
 
-   A payer that finds an "s" tag MUST verify the signature of every
-   challenge from that domain and MUST refuse one that is unsigned
-   or fails verification.  If the record lookup fails (SERVFAIL,
-   timeout) for a domain whose record it has seen with an "s" tag
-   within the last 30 days, it MUST treat the tag as present, so
-   that disrupting DNS cannot remove the requirement.  A domain
-   that stops signing removes the tag and keeps its keys published
-   until challenges signed with them have expired.
+   A payer that finds an "s" tag MUST make the checks of Section 6.5
+   for every payment request from that domain and MUST refuse one
+   that is unsigned or fails them.  If the record lookup fails
+   (SERVFAIL, timeout) for a domain whose record it has seen with an
+   "s" tag within the last 30 days, it MUST treat the tag as
+   present, so that disrupting DNS cannot remove the requirement.
+   A domain that stops signing removes the tag and keeps its keys
+   published until requests signed with them have expired.
 
    A receiver that changes "max" or "pay" applies the change to new
    challenges only.  Payers use the record as it is when they
    verify, so a receiver SHOULD lower "max" or change "pay" only
    after the record's TTL has passed since its last challenge under
    the old values, or keep both payees valid meanwhile.
+
+
+6.5.  Signed Payment Request
+
+   A receiver that publishes signing keys includes a signed payment
+   request in every 402 response (Section 6.2 (a)): in the x402
+   payment requirements' "extra" object as the member
+   "econfriRequest", and on a direct-payment page in a form the
+   payer's wallet can read.  It is a JSON Web Signature [RFC7515]
+   in compact serialization, with "alg" "EdDSA" [RFC8037] and "kid"
+   the key's selector, over these claims:
+
+   iss:    The recipient domain.
+   rcpt:   The envelope recipient.
+   from:   The envelope sender.
+   tok:    The token (Section 7.4).
+   cv:     The code verifier (Section 5.1), base64url.
+   items:  For each message in the quote: "mid", the lowercase
+           hexadecimal SHA-256 of its Message-ID field value with
+           surrounding whitespace removed (empty for the temporary
+           profile), and "price".
+   amt, cur:  The quote's total, as in the challenge text.
+   net, payTo:  The network (CAIP-2) and the payee address.
+   iat, exp:  Issue time and the token's expiry, in seconds since
+           1970-01-01T00:00:00Z.
+
+   The subject of a message is never included.
+
+   Before it pays, or asks its user to, a payer that can make these
+   checks MUST make all of them and MUST refuse the request if any
+   fails:
+
+   (1)  The signature verifies with the key "<kid>._econfri-pay."
+        under the domain in "iss", and "iss" is the domain of
+        "rcpt".
+   (2)  The SHA-256 of "cv" equals the code challenge in the SMTP
+        reply it received, or in the delivery status notification
+        its own system generated (Section 11.7).
+   (3)  "tok" and every "mid" it pays for match mail it sent
+        (Section 7.4).
+   (4)  The transfer it is asked to authorize has exactly the
+        payee "payTo" on network "net", which is also a "pay"
+        value in the receiver policy record, and an amount no
+        greater than "amt", which is no greater than the record's
+        "max".
+   (5)  "exp" has not passed.
+
+   Check (4) defeats a page that proxies a genuine request but asks
+   the wallet to pay someone else.  Check (2) ties the request to
+   the SMTP transaction, so a request cannot be reused for another
+   challenge.  The payer also holds a quote signed by the receiver,
+   evidence in a refund or pricing dispute (Section 11.8).
 
 
 7.  Token Lifecycle
@@ -1134,14 +1164,17 @@ Table of Contents
         look-alike page can ask a wallet to sign.  Direct payment
         (Section 6.2.2) therefore remains transitional.
 
-   (h)  A receiver SHOULD sign its challenges (Sections 5.1 and
-        6.4).  A forged bounce can copy everything else in a
-        challenge, but it cannot produce a signature that verifies
-        with a key under the recipient's domain and covers the
-        Message-ID of a message the sender sent.  Software can
-        therefore reject a forged challenge without following its
-        URI.  A person reading a bounce cannot check a signature;
-        for them, (a), (d) and (g) remain the protection.
+   (h)  A receiver SHOULD sign its payment requests (Section 6.5).
+        A forged page can copy or proxy a genuine request, but it
+        cannot change the payee or amount without breaking the
+        signature, and it cannot produce a request for a challenge
+        the receiver did not issue.  A page cannot vouch for
+        itself: an indication on a page that it is verified is not
+        evidence, because a forged page can show the same.  The
+        checks of Section 6.5 are made by the payer's wallet or
+        sending service.  A person whose wallet does not make them
+        cannot verify a request; for them, (a), (d) and (g) remain
+        the protection.
 
 11.7.  Payer Requirements
 
@@ -1159,9 +1192,9 @@ Table of Contents
    -  match every message in the quote it pays (Section 6.2) to
       mail it sent, and pay only for those, or for a subset;
 
-   -  apply the checks in Section 11.6 (d) and (e), and verify
-      the challenge's signature where the recipient's domain
-      publishes signing keys (Section 6.4).
+   -  apply the checks in Section 11.6 (d) and (e), and the checks
+      of Section 6.5 where the recipient's domain publishes
+      signing keys (Section 6.4).
 
    It SHOULD enforce per-recipient-domain and per-period spending
    limits, SHOULD ask a person before paying a recipient domain
@@ -1325,6 +1358,19 @@ Table of Contents
    [RFC7208]  Kitterman, S., "Sender Policy Framework (SPF) for
               Authorizing Use of Domains in Email, Version 1",
               RFC 7208, DOI 10.17487/RFC7208, April 2014.
+
+   [RFC7515]  Jones, M., Bradley, J., and N. Sakimura, "JSON Web
+              Signature (JWS)", RFC 7515, DOI 10.17487/RFC7515,
+              May 2015.
+
+   [RFC7636]  Sakimura, N., Ed., Bradley, J., and N. Agarwal, "Proof
+              Key for Code Exchange by OAuth Public Clients",
+              RFC 7636, DOI 10.17487/RFC7636, September 2015.
+
+   [RFC8037]  Liusvaara, I., "CFRG Elliptic Curve Diffie-Hellman
+              (ECDH) and Signatures in JSON Object Signing and
+              Encryption (JOSE)", RFC 8037, DOI 10.17487/RFC8037,
+              January 2017.
 
    [RFC8552]  Crocker, D., "Scoped Interpretation of DNS Resource
               Records through "Underscored" Naming of Attribute
@@ -1505,7 +1551,7 @@ A.4.  Hold-and-Release Profile (Challenged, Then Paid)
       S: 554 5.7.30 ECONFRI 402 price=0.000631 USD
          token=8ea8484fdbaaead1e909eadac69c6dc984dad276c3f543c826a2
          00782292106b pay=https://pay.example.com/t/8ea8484f...106b
-         exp=1765411200 k=mx1 sig=<86 characters>
+         c=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
 
    with, in the recipient's DNS:
 
@@ -1515,8 +1561,10 @@ A.4.  Hold-and-Release Profile (Challenged, Then Paid)
       mx1._econfri-pay.example.com  TXT  "v=ECONFRI1; k=ed25519;
          p=<base64 public key>"
 
-   The sending service verifies the signature against its queued
-   message and checks the price against "max" before it shows the
+   The 402 response carries the signed payment request (Section
+   6.5).  The sending service verifies it against the code
+   challenge in the reply and its queued message, and checks the
+   payee and the price against the record, before it shows the
    challenge to anyone.
 
    The sending service recomputes the token from its queued
