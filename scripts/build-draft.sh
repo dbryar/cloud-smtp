@@ -9,6 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../docs"
 src=draft-bryar-econfri-smtp.md
 name=$(sed -n 's/^docname: *//p' "$src")
-kramdown-rfc "$src" > "$name.xml"
+# drop the Ruby version from the generator comment so output is the same on every machine
+kramdown-rfc "$src" | perl -pe 's/ \(Ruby [0-9.]+\)//' > "$name.xml"
 xml2rfc --text --html --path . "$name.xml"
 echo "built $name.{xml,txt,html}"
