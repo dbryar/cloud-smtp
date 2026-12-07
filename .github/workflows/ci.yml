@@ -57,3 +57,19 @@ jobs:
       - name: wrangler deploy --dry-run
         working-directory: crates/${{ matrix.worker }}
         run: bunx wrangler@4 deploy --dry-run --outdir dist
+
+  draft:
+    name: Internet-Draft builds from source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: gem install --no-document kramdown-rfc2629 -v 1.7.43 && pip install xml2rfc==3.31.0
+      - run: scripts/build-draft.sh
+      - name: Committed XML and text match the source
+        run: git diff --exit-code -- 'docs/draft-*.xml' 'docs/draft-*.txt'
