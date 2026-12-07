@@ -8,11 +8,12 @@ use crate::{challenge, spamhaus};
 use edge_mail_core::auth::AuthResults;
 use edge_mail_core::config::{self, Config};
 use edge_mail_core::feedback::{self, Event};
+use edge_mail_core::gate::MicroUsd;
 use edge_mail_core::greylist::{self, Check};
 use edge_mail_core::identity::Identity;
 use edge_mail_core::phishing::{self, Finding};
 use edge_mail_core::rules::{self, Action};
-use edge_mail_core::token::HoldResult;
+use edge_mail_core::token::{ChallengeReason, HoldResult};
 use edge_mail_core::trust::{self, TrustScore, UserOverride};
 use edge_mail_core::verdict::{self, RuleHit, Verdict};
 use edge_mail_core::{gate, handoff, lists};
@@ -224,6 +225,15 @@ async fn act(
                 price: *price_musd,
                 received_at: now,
                 expires_at: now + cfg.hold_ttl_secs(),
+                // Unknown senders start at the gate threshold and aren't challenged, so
+                // every challenge today is about reputation. The first-contact
+                // allowance will add `FirstContactVolume`.
+                reason: ChallengeReason::Reputation,
+                verifier: signing(env)
+                    .then(challenge::new_verifier)
+                    .flatten()
+                    .unwrap_or_default(),
+                max_musd: policy_max(env),
             };
             // Without the token's state the sender couldn't pay: defer, and they retry.
             let (held, key) = match challenge::hold(env, raw, &h).await {
@@ -233,9 +243,23 @@ async fn act(
             match held {
                 // Paid and released already: a resend. Accept it and drop it.
                 HoldResult::Duplicate => Ok("duplicate of a released message, dropped".into()),
-                HoldResult::Held { total_musd, count } => {
-                    message.set_reject(&challenge::reason(total_musd, &a.token, &link));
+                HoldResult::Held {
+                    total_musd,
+                    count,
+                    challenge: c,
+                } => {
+                    message.set_reject(&challenge::reason(
+                        total_musd,
+                        &a.token,
+                        &link,
+                        c.as_deref(),
+                    ));
                     Ok(format!("402 rejected, held {key} ({count} waiting)"))
+                }
+                // The quote would pass the published `max`: reject without a challenge.
+                HoldResult::OverMax => {
+                    message.set_reject(GENERIC_REJECT);
+                    Ok("rejected (quote over the published max)".into())
                 }
             }
         }
@@ -567,4 +591,17 @@ fn label(v: &Verdict) -> String {
 
 fn log(kind: &str, v: &serde_json::Value) {
     worker::console_log!("{kind}: {v}");
+}
+
+/// The receiver signs its payment requests (phase 10): `REQUEST_SIGNING_SELECTOR` is set.
+fn signing(env: &Env) -> bool {
+    env.var("REQUEST_SIGNING_SELECTOR")
+        .is_ok_and(|v| !v.to_string().trim().is_empty())
+}
+
+/// The `max` published in the receiver policy record, from `POLICY_MAX_USD`.
+fn policy_max(env: &Env) -> Option<MicroUsd> {
+    env.var("POLICY_MAX_USD")
+        .ok()
+        .and_then(|v| edge_mail_core::payreq::parse_musd(&v.to_string()))
 }

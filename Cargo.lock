@@ -201,6 +201,7 @@ dependencies = [
 name = "edge-mail-pay"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "edge-mail-core",
  "mail-parser",
  "serde",

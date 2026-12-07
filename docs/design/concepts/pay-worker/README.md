@@ -98,5 +98,15 @@ From the Round 6 scenario validation (six perspectives, all concepts together; i
 - **R6-25.** Per-facilitator `/supported`, auth secret and fee field; failover continues past a capability error.
 - **R6-26.** API-mode release uses the filter's `stage` message shape with the resolved recipient and no rewrite.
 
+## Page wording by challenge reason (2026-12-08)
+
+**Owner decision:** the direct page says why the payment is asked for, and never "doesn't know you yet". Unknown senders start at the gate threshold and aren't challenged, so that text was wrong for every real challenge.
+
+- Each hold records a `reason`: `reputation` (the only one today: the score is below the threshold from history or weak authentication) or `first_contact_volume` (an unknown sender past the first-contact allowance, at the base price; issued once the allowance is built).
+- The page words itself from the reasons of the messages in the quote: allowance wording only if every message is `first_contact_volume`, otherwise reputation wording.
+- Reputation: "*rcpt*'s mail server asks a payment before it delivers mail from you, because of how mail from you has been received before. The price reflects that history."
+- Allowance: "*rcpt*'s domain hasn't had mail from you before, and you've written to several of its addresses, so its mail server asks a small payment for this one, like postage."
+- The page doesn't say that payment leaves reputation unchanged. It's true, but reads as a threat to a legitimate sender. Telling a sender that history set the price reveals nothing new: the price already follows the score.
+
 ## Relationships
 - Depends on: [gate-economics](../gate-economics/README.md), [challenge-flow](../challenge-flow/README.md)

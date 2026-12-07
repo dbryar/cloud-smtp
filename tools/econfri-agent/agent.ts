@@ -12,12 +12,14 @@
 //
 //   bun agent.ts send --to test@example.org [--subject s] [--yes] [--resend] [--max-usd 0.01]
 //   bun agent.ts check-bounce <file>       match a bounce (DSN text) against the queue
+//   bun agent.ts check-request <file>      also fetch the 402 and run the five signed-request
+//                                          checks (draft "Signed Payment Request"), without paying
 //   bun agent.ts pay-unsigned <pay-url>    negative test: x402 payment without a signature
 //
 // Keys come from a JSON file outside the repo (--keys, default ../../.local/econfri-agent.json).
 
-import { createHash, createPrivateKey, randomBytes, sign } from "node:crypto";
-import { resolveMx } from "node:dns/promises";
+import { createHash, createPrivateKey, createPublicKey, randomBytes, sign, verify } from "node:crypto";
+import { resolveMx, resolveTxt } from "node:dns/promises";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { createInterface } from "node:readline/promises";
@@ -64,7 +66,111 @@ const tokenFor = (rcpt: string) =>
 function parse402(text: string) {
   const flat = text.replace(/\r?\n[ \t]*/g, " ");
   const m = flat.match(/ECONFRI 402 price=([0-9.]+) USD token=([0-9a-f]{64}) pay=(\S+?)[.,]?(?:\s|$)/);
-  return m ? { price: Number(m[1]), token: m[2], pay: m[3] } : null;
+  if (!m) return null;
+  const c = flat.slice(m.index!).match(/\bc=([A-Za-z0-9_-]{43})\b/);
+  return { price: Number(m[1]), token: m[2], pay: m[3], c: c?.[1] };
+}
+
+// ---------- receiver policy and signed payment request (draft 6.4, 6.5) ----------
+
+type Policy = { pay: [string, string][]; maxMusd: number; selectors: string[]; testing: boolean };
+const MAX_PRICE_MUSD = 1_000_000;
+
+const musd = (s: string) => {
+  const [w, f = ""] = s.trim().split(".");
+  return Number(w || "0") * 1_000_000 + Number((f + "000000").slice(0, 6));
+};
+
+function parsePolicy(txt: string): Policy | null {
+  const tags = txt.split(";").map((t) => t.split("=")).filter((t) => t.length >= 2).map(([k, ...v]) => [k.trim(), v.join("=").replace(/\s+/g, "")]);
+  if (tags[0]?.[0] !== "v" || tags[0][1] !== "ECONFRI1") return null;
+  const p: Policy = { pay: [], maxMusd: MAX_PRICE_MUSD, selectors: [], testing: false };
+  for (const [k, v] of tags.slice(1)) {
+    if (k === "pay") p.pay = v.split(",").map((e) => { const i = e.lastIndexOf(":"); return [e.slice(0, i), e.slice(i + 1)] as [string, string]; });
+    if (k === "max") p.maxMusd = Math.min(musd(v), MAX_PRICE_MUSD);
+    if (k === "s") p.selectors = v.split(",");
+    if (k === "t") p.testing = v === "y";
+  }
+  return p;
+}
+
+const txt = async (name: string) => (await resolveTxt(name)).map((r) => r.join(""));
+const cachePath = () => `${queueDir}/policy-cache.json`;
+const SIGNED_TTL_MS = 30 * 86_400_000;
+
+/// The domain's policy record. A domain seen with `s=` in the last 30 days stays signed
+/// if the lookup fails (SERVFAIL, timeout), so disrupting DNS can't remove the check.
+async function policyFor(domain: string): Promise<{ policy: Policy | null; signed: boolean }> {
+  let cache: Record<string, number> = {};
+  try { cache = JSON.parse(readFileSync(cachePath(), "utf8")); } catch {}
+  const cachedSigned = (cache[domain] ?? 0) > Date.now() - SIGNED_TTL_MS;
+  let records: string[];
+  try {
+    records = await txt(`_econfri-pay.${domain}`);
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (code === "ENOTFOUND" || code === "ENODATA") records = [];
+    else return { policy: null, signed: cachedSigned };
+  }
+  const policy = records.map(parsePolicy).find(Boolean) ?? null;
+  if (policy?.selectors.length) {
+    cache[domain] = Date.now();
+    mkdirSync(queueDir, { recursive: true });
+    writeFileSync(cachePath(), JSON.stringify(cache, null, 2));
+  }
+  return { policy, signed: Boolean(policy?.selectors.length) || cachedSigned };
+}
+
+const b64url = (b: string) => Buffer.from(b, "base64url");
+const midOf = (messageId: string) => createHash("sha256").update(messageId.trim()).digest("hex");
+const challengeOf = (cv: string) => createHash("sha256").update(cv).digest("base64url");
+
+type Requirements = { network: string; payTo: string; amount: string; extra: Record<string, unknown> };
+
+/// The five checks. Returns the failures (empty when the request may be paid).
+async function checkRequest(req: Requirements, ch: { token: string; c?: string }, rcpt: string): Promise<{ failures: string[]; testing: boolean; signed: boolean }> {
+  const domain = rcpt.split("@")[1].toLowerCase();
+  const { policy, signed } = await policyFor(domain);
+  const jws = req.extra?.econfriRequest as string | undefined;
+  if (!signed) return { failures: [], testing: false, signed: false };
+  const failures: string[] = [];
+  const testing = policy?.testing ?? false;
+  if (!policy) failures.push("policy record unavailable for a domain that signs");
+  if (!jws) return { failures: [...failures, "unsigned payment request from a domain that signs"], testing, signed };
+  const [h, c, sig] = jws.split(".");
+  const header = JSON.parse(b64url(h).toString());
+  const claims = JSON.parse(b64url(c).toString());
+  // (1) signature, with the key <kid>._econfri-pay.<iss>, and iss is rcpt's domain.
+  if (header.alg !== "EdDSA") failures.push(`(1) alg ${header.alg}, not EdDSA`);
+  if (String(claims.iss).toLowerCase() !== String(claims.rcpt).split("@")[1]?.toLowerCase() || claims.iss.toLowerCase() !== domain) {
+    failures.push(`(1) iss ${claims.iss} isn't the recipient's domain ${domain}`);
+  }
+  if (policy && !policy.selectors.includes(header.kid)) failures.push(`(1) kid ${header.kid} isn't in the record's s=`);
+  try {
+    const rec = (await txt(`${header.kid}._econfri-pay.${domain}`)).find((r) => /^\s*v=ECONFRI1/.test(r)) ?? "";
+    const p = rec.match(/\bp=([A-Za-z0-9+/=\s]+)/)?.[1]?.replace(/\s+/g, "");
+    if (!p) throw new Error("no key");
+    const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(p, "base64").toString("base64url") }, format: "jwk" });
+    if (!verify(null, Buffer.from(`${h}.${c}`), key, b64url(sig))) failures.push("(1) signature doesn't verify");
+  } catch {
+    failures.push(`(1) no usable key at ${header.kid}._econfri-pay.${domain}`);
+  }
+  // (2) the verifier hashes to the c= we saw.
+  if (!ch.c) failures.push("(2) no c= in the reply or bounce");
+  else if (challengeOf(claims.cv) !== ch.c) failures.push("(2) cv doesn't hash to the c= we saw");
+  // (3) the token and every Message-ID are mail we sent.
+  const ours = new Set(allQueued().filter((q) => q.token === ch.token).map((q) => midOf(q.messageId)));
+  if (claims.tok !== ch.token) failures.push("(3) tok isn't the token in the challenge");
+  for (const it of claims.items ?? []) if (!ours.has(it.mid)) failures.push(`(3) item ${String(it.mid).slice(0, 12)}… isn't mail we sent`);
+  if (!claims.items?.length) failures.push("(3) no items");
+  // (4) payee and amount: as signed, in the record, and within max.
+  if (req.network !== claims.net || req.payTo.toLowerCase() !== String(claims.payTo).toLowerCase()) failures.push("(4) the transfer's payee isn't the signed payTo");
+  if (policy && !policy.pay.some(([n, a]) => n === claims.net && a.toLowerCase() === String(claims.payTo).toLowerCase())) failures.push("(4) the signed payTo isn't in the policy record");
+  if (Number(req.amount) > musd(claims.amt)) failures.push("(4) the transfer is more than the signed amt");
+  if (policy && musd(claims.amt) > policy.maxMusd) failures.push("(4) amt is above the record's max");
+  // (5) not expired.
+  if (claims.exp <= Math.floor(Date.now() / 1000)) failures.push("(5) expired");
+  return { failures, testing, signed };
 }
 
 // ---------- queue ----------
@@ -205,12 +311,27 @@ async function deliver(rcpt: string, raw: string) {
 
 const b64 = (s: string | Uint8Array) => Buffer.from(s).toString("base64");
 
-async function pay(payUrl: string, signed: boolean) {
-  const quote = await fetch(payUrl, { headers: { Accept: "application/json" } });
-  const header = quote.headers.get("PAYMENT-REQUIRED");
-  if (quote.status !== 402 || !header) throw new Error(`expected a 402 with PAYMENT-REQUIRED, got ${quote.status}: ${await quote.text()}`);
+async function quote(payUrl: string) {
+  const r = await fetch(payUrl, { headers: { Accept: "application/json" } });
+  const header = r.headers.get("PAYMENT-REQUIRED");
+  if (r.status !== 402 || !header) throw new Error(`expected a 402 with PAYMENT-REQUIRED, got ${r.status}: ${await r.text()}`);
   const required = JSON.parse(Buffer.from(header, "base64").toString());
-  const req = required.accepts[0];
+  return { required, req: required.accepts[0] };
+}
+
+/// Runs the signed-request checks and throws on a failure, unless the domain is testing.
+async function mustPass(req: Requirements, ch: { token: string; c?: string }, rcpt: string) {
+  const r = await checkRequest(req, ch, rcpt);
+  if (!r.signed) return log("receiver doesn't sign its payment requests: token and link checks only");
+  if (!r.failures.length) return log("signed payment request: all five checks pass");
+  for (const f of r.failures) log(`check failed: ${f}`);
+  if (r.testing) return log("receiver is testing (t=y): reporting, not refusing");
+  throw new Error("refusing to pay: the signed payment request failed its checks");
+}
+
+async function pay(payUrl: string, signed: boolean, ch?: { token: string; c?: string }, rcpt?: string) {
+  const { required, req } = await quote(payUrl);
+  if (ch && rcpt) await mustPass(req, ch, rcpt);
   const usd = Number(req.amount) / 1e6;
   if (usd > maxUsd) throw new Error(`asks ${usd} USDC, above this agent's limit of ${maxUsd}`);
 
@@ -314,7 +435,7 @@ async function send() {
       log("not paid (user declined)");
       return;
     }
-    const p = await pay(ch.pay, !flag("unsigned"));
+    const p = await pay(ch.pay, !flag("unsigned"), ch, rcpt);
     log(`payment: HTTP ${p.status} in ${p.ms} ms`, JSON.stringify(p.body));
     if (p.status !== 200) return;
     q.status = "paid";
@@ -338,6 +459,21 @@ async function checkBounce() {
   log(m.ok ? `MATCH: our message ${m.q.messageId} to ${m.q.rcpt}; would offer to pay ${ch.price} USD` : `REFUSE: ${m.why}`);
 }
 
+async function checkRequestCmd() {
+  const file = argv[1];
+  if (!file) throw new Error("usage: check-request <file>");
+  const ch = parse402(readFileSync(file, "utf8"));
+  if (!ch) return log("no ECONFRI 402 in that text");
+  const m = match(ch);
+  if (!m.ok) return log(`REFUSE: ${m.why}`);
+  const { req } = await quote(ch.pay);
+  const r = await checkRequest(req, ch, m.q.rcpt);
+  if (!r.signed) return log(`${m.q.rcpt.split("@")[1]} doesn't sign its payment requests; nothing more to check`);
+  if (!r.failures.length) return log(`PASS: signed payment request for ${m.q.messageId}, ${Number(req.amount) / 1e6} USD to ${req.payTo}`);
+  for (const f of r.failures) log(`FAIL ${f}`);
+  log(r.testing ? "the domain is testing (t=y): a payer would report this, not refuse" : "a payer must refuse this request");
+}
+
 async function payUnsigned() {
   const url = argv[1];
   if (!url) throw new Error("usage: pay-unsigned <pay-url>");
@@ -348,8 +484,9 @@ async function payUnsigned() {
 try {
   if (cmd === "send") await send();
   else if (cmd === "check-bounce") await checkBounce();
+  else if (cmd === "check-request") await checkRequestCmd();
   else if (cmd === "pay-unsigned") await payUnsigned();
-  else console.log("usage: bun agent.ts send --to <addr> [--subject s] [--yes] [--resend] [--unsigned] | check-bounce <file> | pay-unsigned <pay-url>");
+  else console.log("usage: bun agent.ts send --to <addr> [--subject s] [--yes] [--resend] [--unsigned] | check-bounce <file> | check-request <file> | pay-unsigned <pay-url>");
 } catch (e) {
   console.error(e instanceof Error ? e.message : e);
   process.exit(1);

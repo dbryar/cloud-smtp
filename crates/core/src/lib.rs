@@ -13,6 +13,7 @@ pub mod handoff;
 pub mod httpsig;
 pub mod identity;
 pub mod lists;
+pub mod payreq;
 pub mod phishing;
 pub mod recovery;
 pub mod release;

@@ -31,6 +31,26 @@ pub struct Held {
     pub price_musd: MicroUsd,
     pub received_at: u64,
     pub expires_at: u64,
+    /// Full lowercase hex SHA-256 of the Message-ID, the `mid` of a signed payment
+    /// request. Empty for holds made before it was recorded.
+    #[serde(default)]
+    pub mid: String,
+    /// Why the message was challenged; the payment page words itself from it.
+    #[serde(default)]
+    pub reason: ChallengeReason,
+}
+
+/// Why a message was challenged rather than delivered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChallengeReason {
+    /// The sender's reputation is below the gate threshold. Unknown senders start at the
+    /// threshold, so this is history (or weak authentication), never newness.
+    #[default]
+    Reputation,
+    /// An unknown sender past the first-contact allowance (draft "First-Contact
+    /// Allowance"), charged the base price. Not issued until the allowance is built.
+    FirstContactVolume,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +70,13 @@ pub struct HoldRequest {
     pub mail_from: String,
     pub rcpt_to: String,
     pub held: Held,
+    /// A fresh code verifier, used if the token doesn't have one yet. Empty when the
+    /// receiver doesn't sign its payment requests.
+    #[serde(default)]
+    pub verifier: String,
+    /// The published `max`: a hold that would take the quote above it is refused.
+    #[serde(default)]
+    pub max_musd: Option<MicroUsd>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +85,15 @@ pub enum HoldResult {
     /// Already released once (a resend): accept it and drop it.
     Duplicate,
     /// Held. The 402 asks for `total_musd`, which covers all `count` waiting messages.
-    Held { total_musd: MicroUsd, count: usize },
+    /// `challenge` is the code challenge for the reply's `c=`, when the receiver signs.
+    Held {
+        total_musd: MicroUsd,
+        count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        challenge: Option<String>,
+    },
+    /// Not held: the quote would exceed the published `max`. Reject without a challenge.
+    OverMax,
 }
 
 /// A settlement in progress: when it started and exactly which messages it pays for.
@@ -83,6 +118,9 @@ pub struct State {
     pub payments: Vec<Payment>,
     /// Set while a payment is being settled, so a second payment can't start.
     pub settling: Option<Settling>,
+    /// The code verifier for this token's challenges. Every reply for the token carries
+    /// the same `c=`, and the signed request carries this. Empty when not signing.
+    pub verifier: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +151,8 @@ impl State {
         HoldResult::Held {
             total_musd: self.total(now),
             count: self.payable(now).count(),
+            challenge: (!self.verifier.is_empty())
+                .then(|| crate::payreq::code_challenge(&self.verifier)),
         }
     }
 
@@ -129,7 +169,16 @@ impl State {
         self.held.retain(|h| h.expires_at > now);
         // A redelivery of a message still waiting keeps its first hold.
         if !self.held.iter().any(|h| h.id == req.held.id) {
+            if req
+                .max_musd
+                .is_some_and(|max| self.total(now) + req.held.price_musd > max)
+            {
+                return HoldResult::OverMax;
+            }
             self.held.push(req.held);
+        }
+        if self.verifier.is_empty() {
+            self.verifier = req.verifier;
         }
         self.holds(now)
     }
@@ -230,8 +279,50 @@ mod tests {
                 price_musd: price,
                 received_at: NOW,
                 expires_at: NOW + 72 * 3600,
+                mid: String::new(),
+                reason: ChallengeReason::Reputation,
             },
+            verifier: String::new(),
+            max_musd: None,
         }
+    }
+
+    #[test]
+    fn a_hold_past_max_is_refused_and_the_quote_stays() {
+        let mut s = State::default();
+        let mut r = req("m1", 600);
+        r.max_musd = Some(1000);
+        assert!(matches!(
+            s.hold(r, NOW),
+            HoldResult::Held {
+                total_musd: 600,
+                ..
+            }
+        ));
+        let mut r = req("m2", 500);
+        r.max_musd = Some(1000);
+        assert_eq!(s.hold(r, NOW), HoldResult::OverMax);
+        assert_eq!(s.total(NOW), 600);
+    }
+
+    #[test]
+    fn the_first_verifier_is_kept_and_every_reply_gets_its_challenge() {
+        let mut s = State::default();
+        let mut r = req("m1", 100);
+        r.verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into();
+        s.hold(r, NOW);
+        let mut r = req("m2", 100);
+        r.verifier = "another".into();
+        let out = s.hold(r, NOW);
+        assert_eq!(s.verifier, "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+        assert_eq!(
+            out,
+            HoldResult::Held {
+                total_musd: 200,
+                count: 2,
+                challenge: Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into()),
+            }
+        );
     }
 
     fn payment() -> Payment {
@@ -252,14 +343,16 @@ mod tests {
             s.hold(req("m1", 250), NOW),
             HoldResult::Held {
                 total_musd: 250,
-                count: 1
+                count: 1,
+                challenge: None,
             }
         );
         assert_eq!(
             s.hold(req("m2", 300), NOW),
             HoldResult::Held {
                 total_musd: 550,
-                count: 2
+                count: 2,
+                challenge: None,
             }
         );
         // A redelivery of m1 doesn't add to the price.
@@ -267,7 +360,8 @@ mod tests {
             s.hold(req("m1", 250), NOW),
             HoldResult::Held {
                 total_musd: 550,
-                count: 2
+                count: 2,
+                challenge: None,
             }
         );
         assert_eq!(s.begin_settle(550, NOW), Ok(()));
@@ -289,7 +383,8 @@ mod tests {
             s.hold(req("m2", 250), NOW),
             HoldResult::Held {
                 total_musd: 250,
-                count: 1
+                count: 1,
+                challenge: None,
             }
         );
     }
@@ -339,7 +434,8 @@ mod tests {
             s.hold(req("m2", 300), NOW + 1),
             HoldResult::Held {
                 total_musd: 550,
-                count: 2
+                count: 2,
+                challenge: None,
             }
         );
         let go = s.end_settle(Some(payment()), NOW + 2);
@@ -405,7 +501,8 @@ mod tests {
             s.hold(req("m0", 1), NOW),
             HoldResult::Held {
                 total_musd: 1,
-                count: 1
+                count: 1,
+                challenge: None,
             }
         );
     }
