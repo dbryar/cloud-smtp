@@ -3,8 +3,8 @@
 //!
 //! The filter turns [`Check::Defer`] into a thrown handler error, which Cloudflare sends
 //! as `421 4.3.0`. Spam tools that don't retry never get through. Big senders retry from
-//! a different IP, so for DMARC-passing mail the triplet is keyed on the aligned domain
-//! rather than the IP. Design: `docs/design/concepts/filter-pipeline/README.md`.
+//! a different IP, and one-time-code senders use a new return path per message, so for
+//! DMARC-passing mail the key is the aligned domain and the recipient only. Design: `docs/design/concepts/filter-pipeline/README.md`.
 
 use crate::identity::Identity;
 use serde::{Deserialize, Serialize};
@@ -94,23 +94,32 @@ pub fn step(entry: Option<Entry>, now: u64, cfg: &GreylistConfig) -> Step {
     }
 }
 
-/// The KV key for a triplet: `(sender identity, envelope from, recipient)`, hashed.
+/// The KV key for a sender and recipient, hashed.
 ///
-/// The sender identity is the DMARC-aligned domain when DMARC passed, otherwise the
-/// client network (the /24 for IPv4, the /64 for IPv6). `None` when neither is known.
+/// When DMARC passed, the key is `(aligned domain, recipient)`. The envelope sender is
+/// left out: services that send one-time codes use a new return path for every message,
+/// so with it in the key a "send me a new code" resend would be greylisted again and
+/// only the sender's own retry would get through. The domain is authenticated, so
+/// dropping it costs little.
+///
+/// Otherwise the key is the classic triplet `(client network, envelope from, recipient)`,
+/// with the /24 for IPv4 and the /64 for IPv6. `None` when neither is known.
 pub fn key(id: &Identity, dmarc_pass: bool, remote_ip: Option<&str>, rcpt: &str) -> Option<String> {
-    let who = if dmarc_pass {
-        id.sender_domain.clone()
-    } else {
-        None
-    }
-    .or_else(|| remote_ip.and_then(network))?;
+    let rcpt = rcpt.trim().to_ascii_lowercase();
     let mut h = Sha256::new();
-    h.update(who.as_bytes());
+    match id.sender_domain.as_deref().filter(|_| dmarc_pass) {
+        Some(domain) => {
+            h.update(b"d|");
+            h.update(domain.as_bytes());
+        }
+        None => {
+            h.update(remote_ip.and_then(network)?.as_bytes());
+            h.update(b"|");
+            h.update(id.sender.as_bytes());
+        }
+    }
     h.update(b"|");
-    h.update(id.sender.as_bytes());
-    h.update(b"|");
-    h.update(rcpt.trim().to_ascii_lowercase().as_bytes());
+    h.update(rcpt.as_bytes());
     Some(format!("gl:v1:{}", hex::encode(h.finalize())))
 }
 
@@ -207,6 +216,22 @@ mod tests {
         let b = key(&id(), true, Some("198.51.100.9"), "R@Example.org");
         assert_eq!(a, b);
         assert!(a.unwrap().starts_with("gl:v1:"));
+    }
+
+    #[test]
+    fn dmarc_pass_ignores_the_return_path_so_a_resent_code_matches() {
+        let mut first = id();
+        first.sender = "bounces+111-aaaa-r=example.org@em.example.com".into();
+        let mut resend = id();
+        resend.sender = "bounces+222-bbbb-r=example.org@em.example.com".into();
+        let a = key(&first, true, Some("192.0.2.1"), "r@example.org");
+        assert_eq!(a, key(&resend, true, Some("203.0.113.5"), "r@example.org"));
+        assert_ne!(a, key(&first, true, Some("192.0.2.1"), "s@example.org"));
+        // Without DMARC the envelope sender still counts.
+        assert_ne!(
+            key(&first, false, Some("192.0.2.1"), "r@example.org"),
+            key(&resend, false, Some("192.0.2.1"), "r@example.org")
+        );
     }
 
     #[test]
