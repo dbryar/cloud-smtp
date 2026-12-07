@@ -13,6 +13,7 @@ pub mod httpsig;
 pub mod identity;
 pub mod lists;
 pub mod phishing;
+pub mod recovery;
 pub mod release;
 pub mod reputation;
 pub mod rules;
