@@ -23,9 +23,10 @@ Abstract
 
    The extension introduces the ESMTP service keyword "ECONFRI"
    (Economic Friction), a structured challenge text carried in SMTP
-   rejection replies, DNS records with which a sending service
-   declares that it pays for its own mail, and a token-based payment
-   and release mechanism.
+   rejection replies and signed by the receiver, DNS records with
+   which a receiving domain publishes its price limits and keys and
+   a sending service declares that it pays for its own mail, and a
+   token-based payment and release mechanism.
 
 Status of This Memo
 
@@ -212,7 +213,10 @@ Table of Contents
    by this document.  A receiver behind a hosted MX that does not
    let it change the EHLO response MAY issue challenges without
    advertising the keyword; the challenge text (Section 5.1) is
-   self-identifying.
+   self-identifying.  Any receiving domain, with or without the
+   keyword, SHOULD publish a receiver policy record (Section 6.4),
+   which tells a sender before it sends that the domain may
+   challenge, and at what price at most.
 
    A sending MTA that does not understand ECONFRI treats a
    challenge as an ordinary rejection: it retries a temporary one
@@ -326,6 +330,51 @@ Table of Contents
    its own text before or after the challenge; parsers MUST locate
    "ECONFRI 402" anywhere in the reply and read the fields from
    there.
+
+   A receiver that publishes challenge-signing keys (Section 6.4)
+   appends three more fields:
+
+      exp=<expiry> k=<selector> sig=<signature>
+
+   expiry:    The token's expiry (Section 7.2) as an integer count
+              of seconds since 1970-01-01T00:00:00Z.
+
+   selector:  The selector of the signing key, published at
+              "<selector>._econfri-pay.<recipient-domain>".
+
+   signature: An Ed25519 [RFC8032] signature, base64url-encoded
+              without padding (86 characters), over the octets of:
+
+        "ECONFRI1-challenge" LF
+        token LF
+        message-id-hash LF
+        amount LF
+        currency LF
+        expiry LF
+        uri
+
+              where LF is %x0A, the other fields are exactly as they
+              appear in the reply, and message-id-hash is the
+              lowercase hexadecimal SHA-256 of the message's
+              Message-ID field value with surrounding whitespace
+              removed, or the empty string when there is none or
+              the reply is sent before DATA (Section 5.2).
+
+   The signed fields are not repeated in the reply beyond what is
+   already there: the envelope tuple is bound through the token
+   (Section 7.4), the message through its Message-ID, and the
+   recipient domain through the key's location.  A sender rebuilds
+   them from its own copy of the message, as a DKIM verifier does,
+   so the reply carries no subject or address it did not already
+   know.  The challenge with these fields stays well within 512
+   octets.
+
+   A signature proves that the recipient's domain issued this
+   challenge for this message at this price.  Software can check it
+   before it follows any URI, which matters because the URI in a
+   bounce may have been rewritten (below), and a payer holds the
+   signed quote as evidence in a refund or pricing dispute
+   (Section 11.8).
 
    Sending systems may reformat the reply when they report it to a
    person: filtering gateways have been observed to shorten the
@@ -457,15 +506,10 @@ Table of Contents
    for EIP-3009-style authorizations, the token contract records
    whether each authorization was used.
 
-   A receiver SHOULD publish the address it is paid at, in DNS
-   under the recipient's domain:
-
-      _econfri-pay.<recipient-domain>  TXT
-         "v=ECONFRI1; pay=<network>:<address>"
-
-   where <network> is a CAIP-2 [CAIP2] chain identifier.  Wallets and
-   sending services can then check that a payment's payee belongs
-   to the domain the message was sent to (Section 11.6 (g)).
+   A receiver SHOULD publish the address it is paid at in its
+   receiver policy record (Section 6.4), so that wallets and
+   sending services can check that a payment's payee belongs to
+   the domain the message was sent to (Section 11.6 (g)).
 
    All ECONFRI payment is an x402 token exchange from a wallet,
    whether the payer is a person (Section 6.2.2) or a sending
@@ -571,7 +615,12 @@ Table of Contents
    -  MUST ask the wallet for nothing but a single transfer of the
       quoted amount to the receiver's published payee, and MUST
       state on the page that this is the only genuine request
-      (Section 11.6 (g)).
+      (Section 11.6 (g));
+   -  SHOULD offer a way to contact the receiving operator about
+      the challenge, such as the domain's postmaster address.  This
+      helps a person with a genuine question; it is not evidence
+      that a page is genuine, since a copy of the page can show the
+      same contact.
 
    A receiving operator SHOULD be able to turn direct payment off
    per domain.
@@ -610,6 +659,78 @@ Table of Contents
    visible to the recipient's systems, and MUST attribute
    recipient feedback on it to the original sender (Section 4.1
    (d) and Section 11.9).
+
+
+6.4.  Receiver Policy Record
+
+   A receiving domain publishes its ECONFRI policy in a DNS TXT
+   record under the recipient's domain, next to its MX records:
+
+      _econfri-pay.<recipient-domain>  TXT
+         "v=ECONFRI1; pay=<network>:<address>; cur=USD;
+          basis=rep; base=0.0001; max=0.05; s=mx1"
+
+   (shown on two lines here).  The record is a tag list as in DKIM
+   [RFC6376].  Tags:
+
+   v:      Version, "ECONFRI1".  Required and first.
+
+   pay:    The payee: a CAIP-2 [CAIP2] network identifier and the
+           address the receiver is paid at on it.  Several may be
+           given, separated by commas, one per network.
+
+   cur:    The currency of "base" and "max".  Default "USD".
+
+   basis:  How the price is set.  "flat": every challenge costs
+           "base" per held message.  "rep": the price rises from
+           "base" as the sender's reputation falls (Section 4,
+           Appendix B), up to "max".  Default "rep".  The receiver
+           does not publish its thresholds or scoring.
+
+   base:   The lowest price per message it charges.
+
+   max:    The most a single challenge (the total of its quote,
+           Section 6.2) can cost.  It MUST NOT exceed
+           ECONFRI-MAX-PRICE (Section 11.6 (e)).  Default and upper
+           bound: ECONFRI-MAX-PRICE.
+
+   s:      Selectors of the keys it signs challenges with, separated
+           by commas.  When present, every challenge from this
+           domain is signed (Section 5.1).
+
+   t:      "y" when the domain is testing: payers SHOULD report a
+           failed check rather than act on it.
+
+   Key records use the format of Section 6.2.1, at
+   "<selector>._econfri-pay.<recipient-domain>".  They are in their
+   own name space, not under "_econfri.", so a receiving MTA's key
+   can never sign a payment as a sending service, and the reverse.
+
+   The published "max" is a commitment.  A receiving MTA MUST NOT
+   issue a challenge above it and MUST reject a message without a
+   challenge rather than hold one whose quote would exceed it.  A
+   payer MUST refuse a challenge priced above it.  A sender can read
+   the record before it sends, to learn that a domain may challenge
+   and what that can cost at most, and a sending service can set
+   its users' payment limits from it.  "basis" and "base" are
+   informative: they let a sender anticipate a price, not dispute
+   one, except that a "flat" domain MUST NOT charge more than
+   "base" per message.
+
+   A payer that finds an "s" tag MUST verify the signature of every
+   challenge from that domain and MUST refuse one that is unsigned
+   or fails verification.  If the record lookup fails (SERVFAIL,
+   timeout) for a domain whose record it has seen with an "s" tag
+   within the last 30 days, it MUST treat the tag as present, so
+   that disrupting DNS cannot remove the requirement.  A domain
+   that stops signing removes the tag and keeps its keys published
+   until challenges signed with them have expired.
+
+   A receiver that changes "max" or "pay" applies the change to new
+   challenges only.  Payers use the record as it is when they
+   verify, so a receiver SHOULD lower "max" or change "pay" only
+   after the record's TTL has passed since its last challenge under
+   the old values, or keep both payees valid meanwhile.
 
 
 7.  Token Lifecycle
@@ -994,7 +1115,8 @@ Table of Contents
         check.
 
    (e)  A challenge MUST NOT exceed ECONFRI-MAX-PRICE, defined as
-        1 USD or its equivalent at the time of the challenge.  A
+        1 USD or its equivalent at the time of the challenge, nor
+        the "max" in the receiver policy record (Section 6.4).  A
         payer MUST refuse a larger challenge.  A request for more
         than this is not genuine.
 
@@ -1012,6 +1134,15 @@ Table of Contents
         look-alike page can ask a wallet to sign.  Direct payment
         (Section 6.2.2) therefore remains transitional.
 
+   (h)  A receiver SHOULD sign its challenges (Sections 5.1 and
+        6.4).  A forged bounce can copy everything else in a
+        challenge, but it cannot produce a signature that verifies
+        with a key under the recipient's domain and covers the
+        Message-ID of a message the sender sent.  Software can
+        therefore reject a forged challenge without following its
+        URI.  A person reading a bounce cannot check a signature;
+        for them, (a), (d) and (g) remain the protection.
+
 11.7.  Payer Requirements
 
    An agent that pays challenges automatically (an MTA, a mail
@@ -1028,7 +1159,9 @@ Table of Contents
    -  match every message in the quote it pays (Section 6.2) to
       mail it sent, and pay only for those, or for a subset;
 
-   -  apply the checks in Section 11.6 (d) and (e).
+   -  apply the checks in Section 11.6 (d) and (e), and verify
+      the challenge's signature where the recipient's domain
+      publishes signing keys (Section 6.4).
 
    It SHOULD enforce per-recipient-domain and per-period spending
    limits, SHOULD ask a person before paying a recipient domain
@@ -1158,6 +1291,15 @@ Table of Contents
                        be used for ECONFRI capability discovery
                        and metadata publication.
 
+12.4.  Underscored DNS Node Names
+
+   This document requests the following entries in the "Underscored
+   and Globally Scoped DNS Node Names" registry [RFC8552]:
+
+   RR Type   _NODE NAME     Reference
+   TXT       _econfri       [this document], Section 6.2.1
+   TXT       _econfri-pay   [this document], Section 6.4
+
 
 13.  References
 
@@ -1183,6 +1325,11 @@ Table of Contents
    [RFC7208]  Kitterman, S., "Sender Policy Framework (SPF) for
               Authorizing Use of Domains in Email, Version 1",
               RFC 7208, DOI 10.17487/RFC7208, April 2014.
+
+   [RFC8552]  Crocker, D., "Scoped Interpretation of DNS Resource
+              Records through "Underscored" Naming of Attribute
+              Leaves", BCP 222, RFC 8552, DOI 10.17487/RFC8552,
+              March 2019.
 
    [RFC8032]  Josefsson, S. and I. Liusvaara, "Edwards-Curve Digital
               Signature Algorithm (EdDSA)", RFC 8032,
@@ -1358,6 +1505,19 @@ A.4.  Hold-and-Release Profile (Challenged, Then Paid)
       S: 554 5.7.30 ECONFRI 402 price=0.000631 USD
          token=8ea8484fdbaaead1e909eadac69c6dc984dad276c3f543c826a2
          00782292106b pay=https://pay.example.com/t/8ea8484f...106b
+         exp=1765411200 k=mx1 sig=<86 characters>
+
+   with, in the recipient's DNS:
+
+      _econfri-pay.example.com      TXT  "v=ECONFRI1;
+         pay=eip155:8453:0x...; basis=rep; base=0.0001; max=0.05;
+         s=mx1"
+      mx1._econfri-pay.example.com  TXT  "v=ECONFRI1; k=ed25519;
+         p=<base64 public key>"
+
+   The sending service verifies the signature against its queued
+   message and checks the price against "max" before it shows the
+   challenge to anyone.
 
    The sending service recomputes the token from its queued
    message, matches it, asks its user, then fetches the quote:
