@@ -1,7 +1,7 @@
 # receiver-policy
 
-**Level**: 🛣️ Highway · **Complexity**: 🟨 Moderate · **Status**: 🟠 Evolving (Round 10b: verification moved to the payment request) · **Phase**: 10
-**Last Updated**: 2026-12-07
+**Level**: 🛣️ Highway · **Complexity**: 🟨 Moderate · **Status**: 🟠 Evolving (Round 10b: verification moved to the payment request; build started 2026-12-08) · **Phase**: 10
+**Last Updated**: 2026-12-08
 
 ## TL;DR
 
@@ -81,6 +81,23 @@ The idea came from an outside review of the -00 draft by an email practitioner, 
    - Cache `s=` for 30 days.
 5. **DNS.** Publish the records on the test zones, with `t=y` first. **Needs the owner's say-so.**
 
+## As built (2026-12-08, off until enabled)
+
+Steps 1 to 4 are built; nothing changes in production until it's switched on, and the DNS records (step 5) still need the owner's say-so.
+
+| Step | Built | Where |
+|---|---|---|
+| 1. core | Verifier and S256 challenge (RFC 7636 vector), claims, compact JWS sign and verify, policy record parser, the five checks, and the claims for a token's quote. Tests refuse a changed payee, amount, `cv`, Message-ID, issuer and expiry | `core::payreq` |
+| 2. filter | A fresh verifier per challenge from the runtime's CSPRNG; `c=` appended to the reply; a hold that would take the quote over `max` is refused and the message rejected without a challenge (the one policy text) | `filter::challenge`, `filter::pipeline`, `core::token` |
+| 3. pay | The signed request in `extra.econfriRequest` of every 402, and embedded in the direct page, where a collapsed section shows it and says where a wallet checks it. The page doesn't claim to check it (see "Who checks") | `pay::sign_request`, `pay::page` |
+| 4. econfri-agent | `_econfri-pay` lookup, the five checks before paying, `s=` cached for 30 days and failing closed on SERVFAIL or timeout, `t=y` reports instead of refusing. New `check-request <bounce>` runs the checks without paying | `tools/econfri-agent/agent.ts` |
+
+- **One verifier per token** (decision, 2026-12-08). The signed request has one `cv` and covers every message in the quote, so the token keeps the first verifier it's given and every reply under it carries the same `c=`. A payer holding any of those bounces can make check 2.
+- **`mid`** is the full SHA-256 of the Message-ID as the filter records it, kept on each hold. Holds made before this have none, and a payer can't match them.
+- **Switching on:** set `REQUEST_SIGNING_SELECTOR` on both Workers and the secret `REQUEST_SIGNING_KEY` (base64 of the 32-byte Ed25519 seed) on pay; set `POLICY_MAX_USD` on the filter to the published `max`. Publish the records with `t=y` first.
+- **Checked across languages:** a request signed by `core::payreq` verifies with Node's Ed25519, as the agent uses it, and its `cv` hashes to the expected `c=`.
+- **Not done:** the postmaster contact on the page (`postmaster@` may not exist in `DIR_DB`; open question below), and V1 to V3.
+
 ## Validation
 
 - **V1:** `c=` survives Cloudflare's `setReject`, and reaches the transcript and DSN from Gmail, Postfix and M365 behind Proofpoint.
@@ -93,5 +110,6 @@ The idea came from an outside review of the -00 draft by an email practitioner, 
 
 ## Open questions
 
+- ⏸️ The page "SHOULD show the postmaster address", but `postmaster@` isn't guaranteed to be a deliverable address in `DIR_DB`. Show it only when it resolves, or require it per domain?
 - ⏸️ Should `max` also be per message, or only per quote? The draft says per quote for now, which matches ECONFRI-MAX-PRICE.
 - ⏸️ Should the record carry the reviewer's "price to be contactable", meaning a sender could pay before sending, with no challenge? It needs a token before a message exists. It's deferred to after the shadow data.

@@ -5,9 +5,10 @@
 //! message, so one that does is fraudulent. Design: `docs/design/concepts/challenge-flow/`.
 
 use edge_mail_core::gate::MicroUsd;
-use edge_mail_core::token::{self, Held, HoldRequest, HoldResult};
+use edge_mail_core::token::{self, ChallengeReason, Held, HoldRequest, HoldResult};
 use std::collections::HashMap;
-use worker::wasm_bindgen::JsValue;
+use worker::js_sys::{Function, Reflect, Uint8Array};
+use worker::wasm_bindgen::{JsCast, JsValue};
 use worker::{Env, Method, Request, RequestInit, Result};
 
 pub fn price_str(price: MicroUsd) -> String {
@@ -27,11 +28,28 @@ pub fn pay_link(env: &Env, rcpt_domain: &str, token: &str) -> String {
 
 /// The reject reason. Cloudflare prefixes its own `555 5.7.1`, so no status code here,
 /// and the essentials come first and stay short (RFC 5321: 512 octets per reply line).
-pub fn reason(price: MicroUsd, token: &str, link: &str) -> String {
+/// `challenge` is the PKCE code challenge, sent as `c=` when the receiver signs its
+/// payment requests (draft "Challenge Text").
+pub fn reason(price: MicroUsd, token: &str, link: &str, challenge: Option<&str>) -> String {
+    let c = challenge.map(|c| format!(" c={c}")).unwrap_or_default();
     format!(
-        "ECONFRI 402 price={} USD token={token} pay={link}",
+        "ECONFRI 402 price={} USD token={token} pay={link}{c}",
         price_str(price)
     )
+}
+
+/// A fresh code verifier from the runtime's CSPRNG, or `None` if it isn't available.
+pub fn new_verifier() -> Option<String> {
+    let crypto = Reflect::get(&worker::js_sys::global(), &"crypto".into()).ok()?;
+    let get: Function = Reflect::get(&crypto, &"getRandomValues".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let buf = Uint8Array::new_with_length(32);
+    get.call1(&crypto, &buf).ok()?;
+    let mut out = [0u8; 32];
+    buf.copy_to(&mut out);
+    Some(edge_mail_core::payreq::verifier(&out))
 }
 
 /// A challenged message to hold.
@@ -47,6 +65,11 @@ pub struct Hold<'a> {
     pub price: MicroUsd,
     pub received_at: u64,
     pub expires_at: u64,
+    pub reason: ChallengeReason,
+    /// A fresh code verifier when the receiver signs its payment requests, else empty.
+    pub verifier: String,
+    /// The published `max`, if any.
+    pub max_musd: Option<MicroUsd>,
 }
 
 /// Registers a challenged message with the token's Durable Object, which prices every
@@ -78,10 +101,15 @@ pub async fn hold(env: &Env, raw: &[u8], h: &Hold<'_>) -> Result<(HoldResult, St
             price_musd: h.price,
             received_at: h.received_at,
             expires_at: h.expires_at,
+            mid: edge_mail_core::payreq::mid(h.message_id),
+            reason: h.reason,
         },
+        verifier: h.verifier.clone(),
+        max_musd: h.max_musd,
     };
     let out: HoldResult = token_call(env, h.token, "/hold", &serde_json::to_string(&req)?).await?;
-    if out == HoldResult::Duplicate {
+    // A duplicate, or a hold refused over `max`: nothing to store.
+    if !matches!(out, HoldResult::Held { .. }) {
         return Ok((out, key));
     }
     let put = env

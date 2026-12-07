@@ -31,6 +31,9 @@ WALLET_ADDR = "${PAY_WALLET_ADDR}"
 FACILITATOR_URL = "https://x402.org/facilitator,https://facilitator.payai.network"
 # Read-only chain access, to check whether an authorization was spent (Round 6, R6-05).
 CHAIN_RPC_URL = "https://sepolia.base.org"
+# Signs payment requests with the secret REQUEST_SIGNING_KEY; the public key is published
+# at pay1._econfri-pay.<domain>.
+REQUEST_SIGNING_SELECTOR = "pay1"
 
 [[d1_databases]]
 binding = "REP_DB"

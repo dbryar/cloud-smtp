@@ -14,7 +14,10 @@ mod token_do;
 pub use token_do::Token;
 
 use edge_mail_core::httpsig;
-use edge_mail_core::token::{self, DIRECT_CAP_MUSD, Held, Payment, SettleError, State};
+use edge_mail_core::payreq;
+use edge_mail_core::token::{
+    self, ChallengeReason, DIRECT_CAP_MUSD, Held, Payment, SettleError, State,
+};
 use edge_mail_core::x402::{self, Rail, Requirements};
 use release::Job;
 use worker::{
@@ -145,8 +148,10 @@ fn payment_required(
     url: &str,
     error: Option<&str>,
     body: Option<String>,
+    offered: &Requirements,
 ) -> Result<Response> {
-    let pr = x402::payment_required(rail, total, url, error);
+    let mut pr = x402::payment_required(rail, total, url, error);
+    pr.accepts = vec![offered.clone()];
     let encoded = x402::b64_encode(serde_json::to_string(&pr)?.as_bytes());
     let mut r = match body {
         Some(page) => html(402, page)?,
@@ -218,7 +223,13 @@ async fn gate(req: Request, ctx: RouteContext<()>, pay_route: bool) -> Result<Re
         url.scheme(),
         url.host_str().unwrap_or_default()
     );
-    let offered = x402::requirements(&rail, total);
+    let mut offered = x402::requirements(&rail, total);
+    let signed_request = sign_request(env, &token, &state, &rail, now);
+    if let Some(jws) = &signed_request {
+        // Draft "Signed Payment Request": in the requirements' `extra`. It isn't part of
+        // the terms a payment is matched on (`x402::decode_payment`).
+        offered.extra["econfriRequest"] = jws.clone().into();
+    }
     let service_key = service_pays(&state.mta_domain).await;
     let signature = req.headers().get(x402::HEADER_SIGNATURE)?;
 
@@ -269,6 +280,17 @@ async fn gate(req: Request, ctx: RouteContext<()>, pay_route: bool) -> Result<Re
             price: &price_str(total),
             network_label: &network_label(&rail.network),
             requirements: &offered,
+            // A reputation challenge if any message is one; the allowance only ever
+            // charges the base price, so mixing the two words it as reputation.
+            reason: if payable
+                .iter()
+                .all(|h| h.reason == ChallengeReason::FirstContactVolume)
+            {
+                ChallengeReason::FirstContactVolume
+            } else {
+                ChallengeReason::Reputation
+            },
+            signed_request: signed_request.as_deref(),
         };
         if service_key {
             page::service_only(&view)
@@ -281,7 +303,28 @@ async fn gate(req: Request, ctx: RouteContext<()>, pay_route: bool) -> Result<Re
             page::pay(&view)
         }
     });
-    payment_required(&rail, total, &url, None, page)
+    payment_required(&rail, total, &url, None, page, &offered)
+}
+
+/// The signed payment request for the token's current quote, when this receiver signs
+/// (`REQUEST_SIGNING_SELECTOR` and the secret `REQUEST_SIGNING_KEY`, the base64 32-byte
+/// Ed25519 seed) and the token was challenged with a `c=`.
+fn sign_request(env: &Env, token: &str, state: &State, rail: &Rail, now: u64) -> Option<String> {
+    let kid = var(env, "REQUEST_SIGNING_SELECTOR");
+    if kid.trim().is_empty() {
+        return None;
+    }
+    let seed: [u8; 32] = env
+        .secret("REQUEST_SIGNING_KEY")
+        .ok()
+        .and_then(|k| x402::b64_decode(k.to_string().trim()))
+        .and_then(|b| b.try_into().ok())?;
+    let claims = payreq::claims_for(token, state, &rail.network, &rail.pay_to, now)?;
+    Some(payreq::sign(
+        &claims,
+        kid.trim(),
+        &ed25519_dalek::SigningKey::from_bytes(&seed),
+    ))
 }
 
 fn network_label(network: &str) -> String {
@@ -307,7 +350,7 @@ async fn settle(
     let payload = match x402::decode_payment(sig, offered) {
         Ok(p) => p,
         Err(x402::PayloadError::Terms) => {
-            return payment_required(rail, total, url, Some("amount_changed"), None)
+            return payment_required(rail, total, url, Some("amount_changed"), None, offered)
                 .map(|r| r.with_status(402));
         }
         Err(e) => {

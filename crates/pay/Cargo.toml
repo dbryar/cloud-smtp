@@ -17,6 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 mail-parser.workspace = true
 wasm-bindgen.workspace = true
+ed25519-dalek.workspace = true
 
 [lints]
 workspace = true

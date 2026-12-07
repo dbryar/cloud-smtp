@@ -2,6 +2,7 @@
 //! a bounce. It shows enough for the sender to recognize their own message and pays
 //! from the person's own wallet by x402. It has no card or bank fields, ever.
 
+use edge_mail_core::token::ChallengeReason;
 use edge_mail_core::x402::Requirements;
 
 pub struct View<'a> {
@@ -13,6 +14,42 @@ pub struct View<'a> {
     pub price: &'a str,
     pub network_label: &'a str,
     pub requirements: &'a Requirements,
+    pub reason: ChallengeReason,
+    /// The signed payment request (JWS), when the receiver signs.
+    pub signed_request: Option<&'a str>,
+}
+
+/// Why the payment is asked for, worded from the hold's reason. Unknown senders aren't
+/// challenged (they start at the gate threshold), so this never says "doesn't know you".
+fn why(reason: ChallengeReason, rcpt: &str) -> String {
+    let rest = "Once paid, it's delivered straight away; you don't need to send it again.";
+    match reason {
+        ChallengeReason::Reputation => format!(
+            "<strong>{rcpt}</strong>'s mail server asks a payment before it delivers mail from you, \
+             because of how mail from you has been received before. The price reflects that history. {rest}"
+        ),
+        ChallengeReason::FirstContactVolume => format!(
+            "<strong>{rcpt}</strong>'s domain hasn't had mail from you before, and you've written to \
+             several of its addresses, so its mail server asks a small payment for this one, like postage. {rest}"
+        ),
+    }
+}
+
+/// The signed request, for a wallet or mail service to check against the recipient
+/// domain's DNS. The page can't vouch for itself, so it only shows where to check.
+fn signed(v: &View) -> String {
+    let Some(jws) = v.signed_request else {
+        return String::new();
+    };
+    let domain = esc(v.rcpt_to.rsplit_once('@').map_or("", |(_, d)| d));
+    let jws = esc(jws);
+    format!(
+        "<details class=\"note\"><summary>Signed payment request</summary>\
+         <p>{domain} signed this request. A wallet or mail service that supports ECONFRI checks it \
+         against <code>_econfri-pay.{domain}</code> in DNS and the <code>c=</code> code in your bounce \
+         before it pays. This page can't check itself for you.</p>\
+         <pre style=\"white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem\">{jws}</pre></details>"
+    )
 }
 
 fn esc(s: &str) -> String {
@@ -96,7 +133,7 @@ pub fn pay(v: &View) -> String {
     };
     let body = format!(
         r#"<h1>{what} until you pay</h1>
-<p><strong>{rcpt}</strong> doesn't know you yet, so their mail server asks a small payment before it delivers mail from you. Once paid, it's delivered straight away; you don't need to send it again.</p>
+<p>{why}</p>
 <dl>
 <dt>From</dt><dd>{from}</dd>
 <dt>To</dt><dd>{rcpt}</dd>
@@ -108,9 +145,12 @@ pub fn pay(v: &View) -> String {
 <button id="pay" type="button">Pay {price} USDC with your wallet</button>
 <p id="status" role="status" aria-live="polite"></p>
 <p class="note">Didn't send this? Close this page; nothing happens unless you pay.</p>
+{signed}
 {SAFETY}
 <script type="application/json" id="req">{req}</script>
 <script>{SCRIPT}</script>"#,
+        why = why(v.reason, &esc(v.rcpt_to)),
+        signed = signed(v),
         rcpt = esc(v.rcpt_to),
         from = esc(v.mail_from),
         recv = esc(&iso(v.first_received)),

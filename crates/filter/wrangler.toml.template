@@ -14,6 +14,11 @@ command = "cargo install -q worker-build@^0.9 && worker-build --release"
 [vars]
 # 402 link host per recipient domain ({domain} = the recipient's domain); see pay/wrangler.toml.
 PAY_LINK_TEMPLATE = "https://pay.{domain}"
+# Receiver policy (draft "Signed Payment Request"): adds c= to challenges. Must match the
+# pay Worker's selector and the s= in each domain's _econfri-pay record.
+REQUEST_SIGNING_SELECTOR = "pay1"
+# The max published in _econfri-pay: a quote above it is rejected without a challenge.
+POLICY_MAX_USD = "1"
 
 [[d1_databases]]
 binding = "REP_DB"
