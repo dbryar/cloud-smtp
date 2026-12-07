@@ -1,7 +1,7 @@
 # filter-pipeline
 
 **Level**: 🛣️ Highway · **Complexity**: 🟧 Complex · **Status**: 🟡 Stable (Round 3, built) · **Phase**: 3
-**Last Updated**: 2026-12-06
+**Last Updated**: 2026-12-07
 
 ## TL;DR
 
@@ -10,7 +10,7 @@ One `#[event(email)]` call runs cheap header checks first and reads the body onl
 ## Steps
 
 1. **Cloudflare first** (free): RBL-listed IPs, DMARC policy failures, and mail passing neither SPF nor DKIM are rejected before the Worker runs.
-2. **Recipient** against `DIR_DB`. Unknown recipients get the same response as a rejected sender.
+2. **Recipient** against `DIR_DB`: one batched query over the domain, the address (plus tag removed), the alias and the lists. Nothing is set up per address in Cloudflare; each zone has one catch-all route to the Worker. **We never act as an oracle for which addresses exist** (owner, 2026-12-07): an unknown recipient goes through the rate limits and the greylist exactly like a real mailbox, and is rejected only after them, with the one policy text every reject uses (`message refused by recipient policy`), never a challenge. In shadow mode, which doesn't defer, an unknown recipient is rejected at once, since there is no mailbox to deliver to.
 3. **Client IP** from `smtp.remote-ip` in the *first* (trusted) Authentication-Results header. Then our own block list and Spamhaus DQS over its HTTPS API (ZEN for the IP, DBL for the sender domain; `404` = clean), cached in `CACHE`. Cloudflare's own RBL check runs first, so DQS is a second opinion for what gets past it. PBL listings (`1010`/`1011`) are only a score signal, since some legitimate senders sit on PBL ranges.
 4. **Rate limit** per IP and per envelope sender (`IP_LIMITER`, `SENDER_LIMITER`).
 4a. **Greylist** new or unknown senders (see [Greylisting](#greylisting)): throw on the first attempt, so the sender gets a temporary failure, and carry on with the retry.
@@ -31,6 +31,7 @@ One `#[event(email)]` call runs cheap header checks first and reads the body onl
 - **Timings (config, `config:v1`):** retries are accepted from 1 min after the first attempt until 24 h after it. A passed triplet is remembered for 35 days and refreshed on each delivery.
 - **Store:** `CACHE` KV with TTLs. One key per triplet holds `first_seen`; on a pass it is rewritten as `passed`. KV is eventually consistent, so a retry that lands at another location within about 60 s may be greylisted a second time. That's harmless.
 - **Order with the 402 gate:** the greylist runs before scoring. A retry that passes the greylist then goes through the gate as normal, so a sender scoring 5 to under 50 gets the 402 reject (option C), provided SPF passed for the envelope sender. No payment request is ever sent by email ([challenge-flow abuse](../challenge-flow/abuse.md)).
+- **Unknown recipients are greylisted too**, so a first attempt gets the same `421` whether or not the mailbox exists. This costs a KV write per new triplet in a dictionary attack; the IP and sender rate limits bound it.
 - **Shadow mode:** log only, never throw.
 
 ## As built (phase 3, 2026-12-06)
@@ -43,9 +44,9 @@ flowchart TD
     B -- no --> R[Generic reject]
     B -- yes --> C[Parse, auth, identity, token]
     C --> D[Rate limits, D1 reputation and lists]
-    D --> E{early: recipient, rate limit, greylist}
-    E -- unknown recipient --> R
+    D --> E{early: rate limit, greylist, then recipient}
     E -- limited or greylisted --> T[Throw: 421, sender retries]
+    E -- unknown recipient --> R
     E -- pass --> F[Spamhaus, trust, phishing, rules]
     F --> G{decide}
     G -- deliver --> H[Forward or stage for API]

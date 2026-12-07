@@ -7,7 +7,7 @@
 //! `google.com` share one reputation. Design: `docs/design/concepts/scoring-core/README.md`.
 
 use crate::auth::AuthResults;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
 /// Reputation keys for one message.
@@ -30,8 +30,9 @@ pub struct Identity {
     pub return_path_signed: bool,
 }
 
-/// The keys reputation is read from and written to for one message.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// The keys reputation is read from and written to for one message. Deserializable so
+/// the mail store can read them back from a delivery and send feedback under them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Keys {
     /// `sender_scores`.
     pub sender: String,

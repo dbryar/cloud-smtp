@@ -714,7 +714,7 @@ This degraded mode is intentional.  The system is designed to work without unive
 
 ## Mailbox Existence Oracles {#mailbox-existence-oracles}
 
-Receiving MTAs MUST NOT use different responses for valid and invalid recipients when reputation-based challenges are active: an invalid recipient receives the same response as a sender refused without a challenge ({{rejection-without-challenge}}), never a challenge. This prevents the economic challenge mechanism from being used as a mailbox-existence oracle.
+Receiving MTAs MUST NOT use different responses for valid and invalid recipients when reputation-based challenges are active: an invalid recipient receives the same response as a sender refused without a challenge ({{rejection-without-challenge}}), never a challenge. This prevents the economic challenge mechanism from being used as a mailbox-existence oracle.  The same applies to temporary failures: rate limiting and greylisting MUST be applied to an invalid recipient exactly as to a valid one, so that a sender cannot tell the two apart by which of them it is asked to retry.
 
 ## Resource Exhaustion {#resource-exhaustion}
 

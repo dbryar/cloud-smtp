@@ -1317,7 +1317,10 @@ Internet-Draft                   ECONFRI                   December 2026
    recipient receives the same response as a sender refused without a
    challenge (Section 5.4), never a challenge.  This prevents the
    economic challenge mechanism from being used as a mailbox-existence
-   oracle.
+   oracle.  The same applies to temporary failures: rate limiting and
+   greylisting MUST be applied to an invalid recipient exactly as to a
+   valid one, so that a sender cannot tell the two apart by which of
+   them it is asked to retry.
 
 10.3.  Resource Exhaustion
 
@@ -1334,9 +1337,6 @@ Internet-Draft                   ECONFRI                   December 2026
    *  Payment tokens, and in the hold-and-release profile the held
       messages, their quotes and their states (Section 7.1)
 
-   *  Settlements, recorded before a payment is submitted for
-      settlement, so that an interrupted settlement can be resolved
-      against the settlement network (Section 6.2)
 
 
 
@@ -1345,6 +1345,10 @@ Bryar                     Expires 10 June 2027                 [Page 24]
 
 Internet-Draft                   ECONFRI                   December 2026
 
+
+   *  Settlements, recorded before a payment is submitted for
+      settlement, so that an interrupted settlement can be resolved
+      against the settlement network (Section 6.2)
 
    *  Refunds, keyed so that each can happen only once
 
@@ -1389,10 +1393,6 @@ Internet-Draft                   ECONFRI                   December 2026
       A resend after payment was discarded without affecting the
       release.
 
-   *  A domain spoofed through its own SPF record received no challenge
-      and no change to its reputation (Section 4.4).
-
-
 
 
 
@@ -1401,6 +1401,9 @@ Bryar                     Expires 10 June 2027                 [Page 25]
 
 Internet-Draft                   ECONFRI                   December 2026
 
+
+   *  A domain spoofed through its own SPF record received no challenge
+      and no change to its reputation (Section 4.4).
 
    *  Payments of 0.0003 to 0.014 USD settled, with the facilitator
       paying the network fee.  One public facilitator ran out of funds
@@ -1447,9 +1450,6 @@ Internet-Draft                   ECONFRI                   December 2026
    without explicit consent.  The challenge URI SHOULD NOT embed the
    recipient address in plaintext.
 
-   The token is a hash of values that are often guessable (Section 7.4),
-   so anyone who guesses them can compute it.  A payment endpoint that
-   answers differently for held, paid and unknown tokens, or that shows
 
 
 
@@ -1458,6 +1458,9 @@ Bryar                     Expires 10 June 2027                 [Page 26]
 Internet-Draft                   ECONFRI                   December 2026
 
 
+   The token is a hash of values that are often guessable (Section 7.4),
+   so anyone who guesses them can compute it.  A payment endpoint that
+   answers differently for held, paid and unknown tokens, or that shows
    held messages to anyone with the token, reveals who is writing to
    whom and how the sender scores.  The per-challenge secret and uniform
    responses of Section 6.1 prevent this, and the endpoint SHOULD rate-
@@ -1502,9 +1505,6 @@ Internet-Draft                   ECONFRI                   December 2026
         rewrite the URI in a bounce (Section 5.1), so the page itself,
         served from the recipient's domain and asking only for the
         request in (g), is what a person can check.
-
-
-
 
 
 

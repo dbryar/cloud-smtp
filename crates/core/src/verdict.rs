@@ -80,23 +80,29 @@ impl Verdict {
 }
 
 /// The cheap checks. `greylist` is `None` when it doesn't apply (known sender, or off).
+///
+/// The defers come before the recipient check, and an unknown recipient is greylisted
+/// like a real one, so a sender sees the same replies for a mailbox that doesn't exist as
+/// for one that does until the point where real mail would be accepted. The reject that
+/// follows uses the same policy text as every other reject. We never act as an oracle
+/// for which addresses exist.
 pub fn early(
     recipient_known: bool,
     rate_limited: bool,
     greylist: Option<Check>,
 ) -> Option<Verdict> {
-    if !recipient_known {
-        return Some(Verdict::Reject {
-            why: RejectReason::UnknownRecipient,
-        });
-    }
     if rate_limited {
         return Some(Verdict::Defer {
             why: DeferReason::RateLimit,
         });
     }
-    (greylist == Some(Check::Defer)).then_some(Verdict::Defer {
-        why: DeferReason::Greylist,
+    if greylist == Some(Check::Defer) {
+        return Some(Verdict::Defer {
+            why: DeferReason::Greylist,
+        });
+    }
+    (!recipient_known).then_some(Verdict::Reject {
+        why: RejectReason::UnknownRecipient,
     })
 }
 
@@ -164,8 +170,27 @@ mod tests {
     #[test]
     fn early_checks_in_order() {
         use Check::*;
+        // An unknown recipient gets the same defers as a real one, then the reject.
         assert_eq!(
-            early(false, true, Some(Defer)),
+            early(false, true, Some(Pass)),
+            Some(Verdict::Defer {
+                why: DeferReason::RateLimit
+            })
+        );
+        assert_eq!(
+            early(false, false, Some(Defer)),
+            Some(Verdict::Defer {
+                why: DeferReason::Greylist
+            })
+        );
+        assert_eq!(
+            early(false, false, Some(Pass)),
+            Some(Verdict::Reject {
+                why: RejectReason::UnknownRecipient
+            })
+        );
+        assert_eq!(
+            early(false, false, None),
             Some(Verdict::Reject {
                 why: RejectReason::UnknownRecipient
             })

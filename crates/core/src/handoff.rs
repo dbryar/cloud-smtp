@@ -1,0 +1,127 @@
+//! The hand-off to the mail store: what the filter (and the pay Worker, for a paid
+//! message) puts on the `edge-mail-deliver` queue for a domain in API mode, and the
+//! message facts both work out the same way.
+//!
+//! The raw message is in R2 at `raw_key`. The store parses it itself, sends feedback under
+//! `keys`, `message_id` and `rcpt`, and deletes the staged copy once it's ingested.
+//! Design: `docs/design/concepts/delivery/README.md`.
+
+use crate::auth::{self, AuthResults};
+use crate::identity::Keys;
+use mail_parser::Message;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// One queue message per accepted recipient.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Delivery {
+    /// Always 1.
+    pub v: u8,
+    /// The envelope sender.
+    pub from: String,
+    /// The mailbox to deliver to: the alias target if the recipient was an alias, else
+    /// the recipient as received, plus tag included (`dan+receipts@`).
+    pub to: String,
+    /// The recipient as received in `RCPT TO`, lowercased. Feedback events and the
+    /// recipient's allow and block lists are keyed on this, not on `to`.
+    pub rcpt: String,
+    /// The Message-ID with its angle brackets, or `noid:<sha256 of the raw message>`.
+    /// Feedback events must carry exactly this value.
+    pub message_id: String,
+    pub raw_size: u64,
+    /// The staged raw message in the filter's bucket, under `stage/`.
+    pub raw_key: String,
+    /// Unix seconds.
+    pub received_at: u64,
+    /// The reputation keys to send feedback under. Already checked: the sender's domain
+    /// is only included when the mail was signed by it.
+    pub keys: Keys,
+    /// Delivered after a paid 402 challenge rather than straight away.
+    #[serde(default)]
+    pub released: bool,
+    /// The filter's analysis, for display and debugging. Its shape isn't part of the
+    /// contract; use the fields above.
+    pub verdict: serde_json::Value,
+}
+
+/// The message's ID as the filter records it in reputation and feedback.
+pub fn message_id(parsed: Option<&Message<'_>>, raw: &[u8]) -> String {
+    parsed
+        .and_then(|m| m.message_id())
+        .map(|id| format!("<{id}>"))
+        .unwrap_or_else(|| format!("noid:{}", hex::encode(Sha256::digest(raw))))
+}
+
+/// The trusted authentication results: Cloudflare's own `Authentication-Results`, which
+/// must be the topmost one.
+pub fn trusted_auth(parsed: Option<&Message<'_>>) -> Option<AuthResults> {
+    let values: Vec<String> = parsed
+        .map(|m| {
+            m.headers()
+                .all("Authentication-Results")
+                .map(|h| String::from_utf8_lossy(h.raw_value()).into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    auth::parse_trusted(&values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mail_parser::MessageParser;
+
+    #[test]
+    fn message_id_has_brackets_or_falls_back_to_a_hash() {
+        let raw = b"Message-ID: <abc@example.net>\r\nSubject: hi\r\n\r\nbody\r\n";
+        let m = MessageParser::default().parse_headers(raw);
+        assert_eq!(message_id(m.as_ref(), raw), "<abc@example.net>");
+
+        let raw = b"Subject: hi\r\n\r\nbody\r\n";
+        let m = MessageParser::default().parse_headers(raw);
+        let id = message_id(m.as_ref(), raw);
+        assert!(id.starts_with("noid:") && id.len() == 5 + 64, "{id}");
+        assert_eq!(id, message_id(None, raw), "same with or without a parse");
+    }
+
+    #[test]
+    fn delivery_uses_the_documented_field_names() {
+        let d = Delivery {
+            v: 1,
+            from: "a@example.net".into(),
+            to: "dan@example.org".into(),
+            rcpt: "daniel@example.org".into(),
+            message_id: "<abc@example.net>".into(),
+            raw_size: 10,
+            raw_key: "stage/1-x.eml".into(),
+            received_at: 1,
+            keys: Keys {
+                sender: "a@example.net".into(),
+                domain: Some("example.net".into()),
+                composite: Some(("mta.example".into(), "example.net".into())),
+                ip: Some("192.0.2.1".into()),
+            },
+            released: false,
+            verdict: serde_json::json!({}),
+        };
+        let v = serde_json::to_value(&d).unwrap();
+        for k in [
+            "v",
+            "from",
+            "to",
+            "rcpt",
+            "messageId",
+            "rawSize",
+            "rawKey",
+            "receivedAt",
+            "keys",
+            "released",
+            "verdict",
+        ] {
+            assert!(v.get(k).is_some(), "missing {k}");
+        }
+        let back: Delivery = serde_json::from_value(v).unwrap();
+        assert_eq!(back, d);
+    }
+}

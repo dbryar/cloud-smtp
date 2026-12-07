@@ -5,7 +5,10 @@
 //! staged for the storage API (API mode), as the filter would have done. The held copy's
 //! R2 metadata, written by the filter, says which and where.
 
+use edge_mail_core::handoff::{self, Delivery};
+use edge_mail_core::identity::Identity;
 use edge_mail_core::release;
+use mail_parser::MessageParser;
 use serde::{Deserialize, Serialize};
 use worker::{Env, Result, web_sys};
 
@@ -49,25 +52,42 @@ pub async fn run(env: &Env, job: &Job) -> Result<String> {
         .await?;
     let rcpt_domain = field("rcpt_domain");
     let deliver_to = field("deliver_to");
-    let released_from = format!("released@{rcpt_domain}");
-    let out = release::rewrite(&raw, &released_from, &rcpt_domain, &job.token);
-
     let done = match field("deliver_mode").as_str() {
         "forward" => {
+            let released_from = format!("released@{rcpt_domain}");
+            let out = release::rewrite(&raw, &released_from, &rcpt_domain, &job.token);
             send(env, &released_from, &deliver_to, out).await?;
             format!("released {key} to {deliver_to}")
         }
         "api" => {
+            // The store gets the original message, not the copy rewritten for
+            // `send_email`, so it keeps the sender's From, DKIM and authentication results.
+            let parsed = MessageParser::default().parse_headers(&raw);
+            let from = field("from");
+            let rcpt = field("to");
+            let id = Identity::from_message(&from, handoff::trusted_auth(parsed.as_ref()).as_ref());
+            // A copy held before `deliver_to` named the mailbox in API mode holds the
+            // store's name instead: deliver it to the recipient as received.
+            let to = if deliver_to.contains('@') {
+                deliver_to
+            } else {
+                rcpt.clone()
+            };
             let staged = format!("stage/released-{}-{}.eml", &job.token[..16], job.id);
-            bucket.put(&staged, out).execute().await?;
-            let body = serde_json::json!({
-                "v": 1,
-                "from": field("from"),
-                "to": deliver_to,
-                "rawKey": staged,
-                "receivedAt": worker::Date::now().as_millis() / 1000,
-                "verdict": { "action": "accept", "released": true, "token": job.token },
-            });
+            bucket.put(&staged, raw.clone()).execute().await?;
+            let body = Delivery {
+                v: 1,
+                message_id: handoff::message_id(parsed.as_ref(), &raw),
+                from,
+                to,
+                rcpt,
+                raw_size: raw.len() as u64,
+                raw_key: staged.clone(),
+                received_at: worker::Date::now().as_millis() / 1000,
+                keys: id.keys(),
+                released: true,
+                verdict: serde_json::json!({ "action": "accept", "released": true, "token": job.token }),
+            };
             env.queue("DELIVER_QUEUE")?.send(body).await?;
             format!("staged {staged}")
         }
