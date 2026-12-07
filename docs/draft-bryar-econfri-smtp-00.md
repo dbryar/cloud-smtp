@@ -23,7 +23,9 @@ Abstract
 
    The extension introduces the ESMTP service keyword "ECONFRI"
    (Economic Friction), a structured challenge text carried in SMTP
-   rejection replies, DNS records with which a sending service
+   rejection replies, a payment request signed by the receiver and
+   bound to the challenge, DNS records with which a receiving domain
+   publishes its price limits and signing keys and a sending service
    declares that it pays for its own mail, and a token-based payment
    and release mechanism.
 
@@ -86,6 +88,15 @@ Table of Contents
    attention.  Rao and Reiley [RAO2012] measured this externality at
    a ratio of approximately 100:1 (social cost to spammer revenue).
 
+   That revenue is very small per message.  A measurement of a
+   large spam campaign [KANICH2008] found about one sale per 12.5
+   million messages, at about 100 USD per sale: under 0.00001 USD
+   per message.  Mass campaigns are viable only because sending is
+   almost free.  A price of 0.0001 USD per message (Appendix B)
+   makes each message cost more than it earns, while a person or
+   business writing to someone new pays a small fraction of a
+   cent, far less than the postage on a letter.
+
    Prior attempts to address this asymmetry through computational
    proof-of-work [HASHCASH] failed because the cost could be
    amortized by specialized hardware and botnets.  Sender
@@ -100,7 +111,9 @@ Table of Contents
    extension is designed so that:
 
    (a)  Unknown senders that authenticate as their own domain are
-        never challenged (neutral reputation is at the threshold);
+        not challenged for first contact at low volume; one that
+        writes to many new recipients pays a small price for the
+        rest, as a mailout pays postage (Section 4.5);
 
    (b)  The cost of a challenge is determined by the receiving
         domain's local policy and the sender's reputation;
@@ -212,7 +225,10 @@ Table of Contents
    by this document.  A receiver behind a hosted MX that does not
    let it change the EHLO response MAY issue challenges without
    advertising the keyword; the challenge text (Section 5.1) is
-   self-identifying.
+   self-identifying.  Any receiving domain, with or without the
+   keyword, SHOULD publish a receiver policy record (Section 6.4),
+   which tells a sender before it sends that the domain may
+   challenge, and at what price at most.
 
    A sending MTA that does not understand ECONFRI treats a
    challenge as an ordinary rejection: it retries a temporary one
@@ -238,7 +254,9 @@ Table of Contents
    (c)  The gate threshold MUST NOT be set above 50, and a message
         from an unknown sender that passes SPF [RFC7208] and carries
         a valid DKIM [RFC6376] signature from its envelope sender's
-        organization MUST NOT be challenged.  A score that weighs
+        organization MUST NOT be challenged while the sender is
+        within the receiver's first-contact allowance (Section
+        4.5).  A score that weighs
         authentication may place a sender with weaker authentication
         below the threshold; such a sender cannot be challenged
         (Section 11.6 (c)) and receives a rejection without a
@@ -299,6 +317,52 @@ Table of Contents
    users are then challenged (Section 11.8).
 
 
+4.5.  First-Contact Allowance
+
+   Authentication is cheap: a new domain with valid SPF and DKIM
+   can be set up for a few dollars.  If every unknown authenticated
+   sender were free, a campaign could rotate through new domains
+   and send each one's first wave free, abandoning it before
+   complaints accumulate.  A receiver therefore limits free first
+   contact by volume.
+
+   The first-contact allowance is a number of distinct recipients
+   at the receiving domain and a period.  An unknown sender (keyed
+   by the MTA domain of Section 7.3, which a campaign cannot vary
+   per message without new domains) is not challenged for messages
+   to its first recipients within the allowance.  Beyond it, the
+   receiver MAY challenge it at the base price, the price at the
+   gate threshold (Appendix B); it MUST NOT charge an unknown
+   sender more than that.  Once the sender has history, its
+   reputation (Section 4.1) decides instead.
+
+   The allowance SHOULD scale with the size of the receiving
+   domain.  Writing to 20 new people is ordinary at a domain of
+   thousands of mailboxes and is a campaign at a business of 45.  A
+   receiver SHOULD compute it as a share of its mailboxes, with a
+   floor and a ceiling:
+
+      allowance = min(ceiling, max(floor, ceil(share * mailboxes)))
+
+   The share, floor and ceiling are local policy; receivers SHOULD
+   set them from their own measurement of first-contact volume from
+   senders later found to be legitimate.
+
+   Messages to addresses the receiving domain publishes for first
+   contact (for example "sales@" or "info@", or addresses listed on
+   its web site) SHOULD NOT count toward the allowance: they are
+   how an introduction should reach a small organization.  Messages
+   to addresses that do not exist MUST count, so that guessing
+   addresses exhausts the allowance quickly.
+
+   A receiver SHOULD publish its floor in its receiver policy record
+   (Section 6.4) as a guaranteed minimum, so that a sending provider
+   can tell a receiver applying its allowance from one charging
+   authenticated first contact unfairly (Section 11.8).  It does
+   not publish the computed allowance, which would reveal the
+   approximate number of its mailboxes.
+
+
 5.  Challenge Response Format
 
 5.1.  Challenge Text
@@ -326,6 +390,24 @@ Table of Contents
    its own text before or after the challenge; parsers MUST locate
    "ECONFRI 402" anywhere in the reply and read the fields from
    there.
+
+   A receiver that signs its payment requests (Section 6.5)
+   appends one more field:
+
+      c=<code-challenge>
+
+   code-challenge: The SHA-256 of a code verifier, base64url-encoded
+              without padding (43 characters), as in PKCE [RFC7636].
+              The code verifier is 32 random octets the receiver
+              generates for this challenge and keeps.  It appears
+              only in the signed payment request (Section 6.5),
+              never in the reply.
+
+   The code challenge ties a payment request to this SMTP
+   transaction: only the party that wrote the reply can later
+   produce a verifier that hashes to it, and only the sender's side
+   (its MTA, and the delivery status notification it generates) has
+   seen the reply.
 
    Sending systems may reformat the reply when they report it to a
    person: filtering gateways have been observed to shorten the
@@ -417,8 +499,14 @@ Table of Contents
    this against the recipient of the message it sent, and MUST
    NOT pay a challenge whose URI fails the check.
 
-   The structure of the URI is at the discretion of the receiving
-   MTA operator, for example "https://pay.example.com/t/<token>".
+   A receiver SHOULD use the host "pay." followed by the recipient
+   domain, with the path "/t/<token>".  A fixed form gives people
+   one rule they can apply without trusting any link: the only
+   payment page is at "pay." and the domain they wrote to, which
+   they can type themselves (Section 11.10).
+
+   Otherwise the structure of the URI is at the discretion of the
+   receiving MTA operator.
    Because the token can be computed by anyone who knows the
    sender, recipient and MTA domain (Section 7.4), the URI SHOULD
    also carry a per-challenge secret that appears only in the SMTP
@@ -457,15 +545,10 @@ Table of Contents
    for EIP-3009-style authorizations, the token contract records
    whether each authorization was used.
 
-   A receiver SHOULD publish the address it is paid at, in DNS
-   under the recipient's domain:
-
-      _econfri-pay.<recipient-domain>  TXT
-         "v=ECONFRI1; pay=<network>:<address>"
-
-   where <network> is a CAIP-2 [CAIP2] chain identifier.  Wallets and
-   sending services can then check that a payment's payee belongs
-   to the domain the message was sent to (Section 11.6 (g)).
+   A receiver SHOULD publish the address it is paid at in its
+   receiver policy record (Section 6.4), so that wallets and
+   sending services can check that a payment's payee belongs to
+   the domain the message was sent to (Section 11.6 (g)).
 
    All ECONFRI payment is an x402 token exchange from a wallet,
    whether the payer is a person (Section 6.2.2) or a sending
@@ -571,15 +654,20 @@ Table of Contents
    -  MUST ask the wallet for nothing but a single transfer of the
       quoted amount to the receiver's published payee, and MUST
       state on the page that this is the only genuine request
-      (Section 11.6 (g)).
+      (Section 11.6 (g));
+   -  SHOULD offer a way to contact the receiving operator about
+      the challenge, such as the domain's postmaster address.  This
+      helps a person with a genuine question; it is not evidence
+      that a page is genuine, since a copy of the page can show the
+      same contact.
 
    A receiving operator SHOULD be able to turn direct payment off
    per domain.
 
    Direct payment ends for each sending service when it publishes
    a payment key (Section 6.2.1).  It is part of this Experimental
-   specification only, to let early deployments work; a later
-   revision is expected to remove it (Section 11.8).
+   specification only, to let early deployments work; it ends at
+   stage 3 of the deployment stages (Section 11.10).
 
    Which x402 networks and assets a receiver accepts is its own
    choice (Section 6.2); no other payment rails are permitted.
@@ -610,6 +698,139 @@ Table of Contents
    visible to the recipient's systems, and MUST attribute
    recipient feedback on it to the original sender (Section 4.1
    (d) and Section 11.9).
+
+
+6.4.  Receiver Policy Record
+
+   A receiving domain publishes its ECONFRI policy in a DNS TXT
+   record under the recipient's domain, next to its MX records:
+
+      _econfri-pay.<recipient-domain>  TXT
+         "v=ECONFRI1; pay=<network>:<address>; cur=USD;
+          basis=rep; base=0.0001; max=0.05; s=mx1"
+
+   (shown on two lines here).  The record is a tag list as in DKIM
+   [RFC6376].  Tags:
+
+   v:      Version, "ECONFRI1".  Required and first.
+
+   pay:    The payee: a CAIP-2 [CAIP2] network identifier and the
+           address the receiver is paid at on it.  Several may be
+           given, separated by commas, one per network.
+
+   cur:    The currency of "base" and "max".  Default "USD".
+
+   basis:  How the price is set.  "flat": every challenge costs
+           "base" per held message.  "rep": the price rises from
+           "base" as the sender's reputation falls (Section 4,
+           Appendix B), up to "max".  Default "rep".  The receiver
+           does not publish its thresholds or scoring.
+
+   base:   The lowest price per message it charges.
+
+   max:    The most a single challenge (the total of its quote,
+           Section 6.2) can cost.  It MUST NOT exceed
+           ECONFRI-MAX-PRICE (Section 11.6 (e)).  Default and upper
+           bound: ECONFRI-MAX-PRICE.
+
+   fc:     The guaranteed floor of the first-contact allowance
+           (Section 4.5), as "<recipients>/<hours>", e.g.
+           "fc=2/24".  The receiver's actual allowance may be
+           higher.
+
+   s:      Selectors of the keys it signs payment requests with,
+           separated by commas.  When present, every challenge from
+           this domain carries a code challenge (Section 5.1) and
+           every payment request is signed (Section 6.5).
+
+   t:      "y" when the domain is testing: payers SHOULD report a
+           failed check rather than act on it.
+
+   Key records use the format of Section 6.2.1, at
+   "<selector>._econfri-pay.<recipient-domain>".  They are in their
+   own name space, not under "_econfri.", so a receiving MTA's key
+   can never sign a payment as a sending service, and the reverse.
+   A key record for a receiver MAY instead be published as a JSON
+   Web Key Set at "https://pay.<recipient-domain>/.well-known/
+   econfri/jwks.json"; a payer that finds both uses the DNS record.
+
+   The published "max" is a commitment.  A receiving MTA MUST NOT
+   issue a challenge above it and MUST reject a message without a
+   challenge rather than hold one whose quote would exceed it.  A
+   payer MUST refuse a challenge priced above it.  A sender can read
+   the record before it sends, to learn that a domain may challenge
+   and what that can cost at most, and a sending service can set
+   its users' payment limits from it.  "basis" and "base" are
+   informative: they let a sender anticipate a price, not dispute
+   one, except that a "flat" domain MUST NOT charge more than
+   "base" per message.
+
+   A payer that finds an "s" tag MUST make the checks of Section 6.5
+   for every payment request from that domain and MUST refuse one
+   that is unsigned or fails them.  If the record lookup fails
+   (SERVFAIL, timeout) for a domain whose record it has seen with an
+   "s" tag within the last 30 days, it MUST treat the tag as
+   present, so that disrupting DNS cannot remove the requirement.
+   A domain that stops signing removes the tag and keeps its keys
+   published until requests signed with them have expired.
+
+   A receiver that changes "max" or "pay" applies the change to new
+   challenges only.  Payers use the record as it is when they
+   verify, so a receiver SHOULD lower "max" or change "pay" only
+   after the record's TTL has passed since its last challenge under
+   the old values, or keep both payees valid meanwhile.
+
+
+6.5.  Signed Payment Request
+
+   A receiver that publishes signing keys includes a signed payment
+   request in every 402 response (Section 6.2 (a)): in the x402
+   payment requirements' "extra" object as the member
+   "econfriRequest", and on a direct-payment page in a form the
+   payer's wallet can read.  It is a JSON Web Signature [RFC7515]
+   in compact serialization, with "alg" "EdDSA" [RFC8037] and "kid"
+   the key's selector, over these claims:
+
+   iss:    The recipient domain.
+   rcpt:   The envelope recipient.
+   from:   The envelope sender.
+   tok:    The token (Section 7.4).
+   cv:     The code verifier (Section 5.1), base64url.
+   items:  For each message in the quote: "mid", the lowercase
+           hexadecimal SHA-256 of its Message-ID field value with
+           surrounding whitespace removed (empty for the temporary
+           profile), and "price".
+   amt, cur:  The quote's total, as in the challenge text.
+   net, payTo:  The network (CAIP-2) and the payee address.
+   iat, exp:  Issue time and the token's expiry, in seconds since
+           1970-01-01T00:00:00Z.
+
+   The subject of a message is never included.
+
+   Before it pays, or asks its user to, a payer that can make these
+   checks MUST make all of them and MUST refuse the request if any
+   fails:
+
+   (1)  The signature verifies with the key "<kid>._econfri-pay."
+        under the domain in "iss", and "iss" is the domain of
+        "rcpt".
+   (2)  The SHA-256 of "cv" equals the code challenge in the SMTP
+        reply it received, or in the delivery status notification
+        its own system generated (Section 11.7).
+   (3)  "tok" and every "mid" it pays for match mail it sent
+        (Section 7.4).
+   (4)  The transfer it is asked to authorize has exactly the
+        payee "payTo" on network "net", which is also a "pay"
+        value in the receiver policy record, and an amount no
+        greater than "amt", which is no greater than the record's
+        "max".
+   (5)  "exp" has not passed.
+
+   Check (4) defeats a page that proxies a genuine request but asks
+   the wallet to pay someone else.  Check (2) ties the request to
+   the SMTP transaction, so a request cannot be reused for another
+   challenge.  The payer also holds a quote signed by the receiver,
+   evidence in a refund or pricing dispute (Section 11.8).
 
 
 7.  Token Lifecycle
@@ -994,7 +1215,8 @@ Table of Contents
         check.
 
    (e)  A challenge MUST NOT exceed ECONFRI-MAX-PRICE, defined as
-        1 USD or its equivalent at the time of the challenge.  A
+        1 USD or its equivalent at the time of the challenge, nor
+        the "max" in the receiver policy record (Section 6.4).  A
         payer MUST refuse a larger challenge.  A request for more
         than this is not genuine.
 
@@ -1012,6 +1234,18 @@ Table of Contents
         look-alike page can ask a wallet to sign.  Direct payment
         (Section 6.2.2) therefore remains transitional.
 
+   (h)  A receiver SHOULD sign its payment requests (Section 6.5).
+        A forged page can copy or proxy a genuine request, but it
+        cannot change the payee or amount without breaking the
+        signature, and it cannot produce a request for a challenge
+        the receiver did not issue.  A page cannot vouch for
+        itself: an indication on a page that it is verified is not
+        evidence, because a forged page can show the same.  The
+        checks of Section 6.5 are made by the payer's wallet or
+        sending service.  A person whose wallet does not make them
+        cannot verify a request; for them, (a), (d) and (g) remain
+        the protection.
+
 11.7.  Payer Requirements
 
    An agent that pays challenges automatically (an MTA, a mail
@@ -1028,7 +1262,9 @@ Table of Contents
    -  match every message in the quote it pays (Section 6.2) to
       mail it sent, and pay only for those, or for a subset;
 
-   -  apply the checks in Section 11.6 (d) and (e).
+   -  apply the checks in Section 11.6 (d) and (e), and the checks
+      of Section 6.5 where the recipient's domain publishes
+      signing keys (Section 6.4).
 
    It SHOULD enforce per-recipient-domain and per-period spending
    limits, SHOULD ask a person before paying a recipient domain
@@ -1036,7 +1272,8 @@ Table of Contents
    auto-generated mail (Auto-Submitted [RFC3834] other than "no",
    delivery status notifications, and list traffic).  Providers
    SHOULD present a challenge to their user in their own
-   interface rather than as a bare link in a bounce.
+   interface rather than as a bare link in a bounce, and a
+   provider that does so MUST NOT also show the bare link.
 
    A sending service that has published a payment key (Section
    6.2.1) MUST obtain its user's confirmation in its own
@@ -1062,10 +1299,15 @@ Table of Contents
    requirements in Section 11.7 bound it per user.  In addition:
 
    -  A receiving MTA SHOULD NOT challenge a sender that passes
-      DMARC [RFC7489] and of which it holds no negative history.
-      An honest receiver can always meet this, so a provider
-      that sees authenticated first contacts being challenged
-      has evidence of a toll receiver.
+      DMARC [RFC7489] and of which it holds no negative history,
+      while the sender is within the floor of its first-contact
+      allowance published in the receiver policy record (Section
+      4.5).  An honest receiver
+      can always meet this, and a sending provider knows how many
+      distinct recipients at the domain it has written to, so a
+      provider that sees authenticated first contacts challenged
+      within the published floor, or a receiver that publishes no
+      floor or a floor of zero, has evidence of a toll receiver.
 
    -  Sending providers SHOULD track the share of their users'
       authenticated mail that each receiving domain challenges,
@@ -1123,6 +1365,73 @@ Table of Contents
    field), MUST carry its verdict on the message, and MUST NOT let
    the original sender's display name imitate an address.
 
+11.10.  Deployment Stages
+
+   ECONFRI is fully protected only when both sides support it: the
+   receiver signs its payment requests (Section 6.5), and the
+   sending service matches each challenge to mail it sent and
+   presents it in its own interface (Sections 6.2.1 and 11.7).
+   Until then a person may meet a payment request in a bounce,
+   which is the pattern that payment fraud imitates.  Deployment
+   therefore proceeds in stages.  Each stage keeps the measures of
+   the stages before it, and the condition for moving on is
+   measured, not dated.  The goal of the last stage is that no
+   person is ever asked to pay from an email message, so that any
+   such request is fraudulent by definition.
+
+   Stage 0, pilot.  The receiver computes and records challenges
+   but delivers all mail, and any payment uses a test network.
+   Move on when the receiver's measurements show that legitimate
+   mail is rarely challenged and that challenges reach senders
+   intact.
+
+   Stage 1, receiver only.  The receiver challenges and people may
+   pay directly (Section 6.2.2).  This stage creates the risk, so a
+   receiver in it:
+
+   -  MUST publish a receiver policy record with signing keys and
+      sign every payment request (Sections 6.4 and 6.5), so that
+      each wallet or sending service that adopts the checks is
+      protected from then on;
+   -  SHOULD use the fixed payment host of Section 6.1 and say in
+      the challenge text that it is the only payment page;
+   -  SHOULD keep "max" low and challenges rare, and MUST NOT
+      challenge authenticated first contact within its published
+      first-contact allowance (Sections 4.5 and 11.8);
+   -  MUST be able to turn direct payment off per domain, and MUST
+      turn it off on evidence of forged ECONFRI requests or
+      captured payment signatures;
+   -  SHOULD monitor its challenge rate and report forged ECONFRI
+      requests to the anti-phishing reporting channels it uses.
+
+   Stage 1 is for a limited number of receivers.  The extension
+   SHOULD NOT be deployed widely, or promoted to end users, in this
+   stage.  Move on when at least one sending service implements
+   Section 6.2.1 and at least one wallet makes the checks of
+   Section 6.5.
+
+   Stage 2, sender support.  Sending services publish payment keys
+   and present challenges in their own interface, and wallets make
+   the checks of Section 6.5.  Direct payment remains only for
+   senders whose service has not published a policy (Section
+   6.2.1).  A receiver measures the share of its challenges that
+   go to senders with a payment policy.  Move on when most of them
+   do.
+
+   Stage 3, at scale.  Direct payment ends.  A receiver answers a
+   sender that has no payment policy with a temporary failure or a
+   rejection without challenge, never with a payment link that a
+   person would see.  Every payment is made in the interface of a
+   service the person already uses.  The rule that anti-phishing
+   education can then teach is absolute: a payment request in an
+   email, a bounce or a web page reached from one is never
+   genuine.
+
+   A receiver that cannot meet a stage's measures stays in the
+   earlier stage.  Evidence of forged requests or captured
+   signatures in use returns direct payment to stage 0 for every
+   receiver that observes it.
+
 
 12.  IANA Considerations
 
@@ -1158,6 +1467,15 @@ Table of Contents
                        be used for ECONFRI capability discovery
                        and metadata publication.
 
+12.4.  Underscored DNS Node Names
+
+   This document requests the following entries in the "Underscored
+   and Globally Scoped DNS Node Names" registry [RFC8552]:
+
+   RR Type   _NODE NAME     Reference
+   TXT       _econfri       [this document], Section 6.2.1
+   TXT       _econfri-pay   [this document], Section 6.4
+
 
 13.  References
 
@@ -1183,6 +1501,24 @@ Table of Contents
    [RFC7208]  Kitterman, S., "Sender Policy Framework (SPF) for
               Authorizing Use of Domains in Email, Version 1",
               RFC 7208, DOI 10.17487/RFC7208, April 2014.
+
+   [RFC7515]  Jones, M., Bradley, J., and N. Sakimura, "JSON Web
+              Signature (JWS)", RFC 7515, DOI 10.17487/RFC7515,
+              May 2015.
+
+   [RFC7636]  Sakimura, N., Ed., Bradley, J., and N. Agarwal, "Proof
+              Key for Code Exchange by OAuth Public Clients",
+              RFC 7636, DOI 10.17487/RFC7636, September 2015.
+
+   [RFC8037]  Liusvaara, I., "CFRG Elliptic Curve Diffie-Hellman
+              (ECDH) and Signatures in JSON Object Signing and
+              Encryption (JOSE)", RFC 8037, DOI 10.17487/RFC8037,
+              January 2017.
+
+   [RFC8552]  Crocker, D., "Scoped Interpretation of DNS Resource
+              Records through "Underscored" Naming of Attribute
+              Leaves", BCP 222, RFC 8552, DOI 10.17487/RFC8552,
+              March 2019.
 
    [RFC8032]  Josefsson, S. and I. Liusvaara, "Edwards-Curve Digital
               Signature Algorithm (EdDSA)", RFC 8032,
@@ -1254,6 +1590,12 @@ Table of Contents
 
    [GOODMAIL] DMNews, "Goodmail Systems to Shut Down This Month",
               February 2011.
+
+   [KANICH2008] Kanich, C., Kreibich, C., Levchenko, K., Enright,
+              B., Voelker, G.M., Paxson, V., and Savage, S.,
+              "Spamalytics: An Empirical Analysis of Spam Marketing
+              Conversion", Proceedings of the 15th ACM Conference on
+              Computer and Communications Security (CCS), 2008.
 
    [RAO2012]  Rao, J.M. and Reiley, D.H., "The Economics of
               Spam", Journal of Economic Perspectives, Vol. 26,
@@ -1358,6 +1700,21 @@ A.4.  Hold-and-Release Profile (Challenged, Then Paid)
       S: 554 5.7.30 ECONFRI 402 price=0.000631 USD
          token=8ea8484fdbaaead1e909eadac69c6dc984dad276c3f543c826a2
          00782292106b pay=https://pay.example.com/t/8ea8484f...106b
+         c=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+
+   with, in the recipient's DNS:
+
+      _econfri-pay.example.com      TXT  "v=ECONFRI1;
+         pay=eip155:8453:0x...; basis=rep; base=0.0001; max=0.05;
+         s=mx1"
+      mx1._econfri-pay.example.com  TXT  "v=ECONFRI1; k=ed25519;
+         p=<base64 public key>"
+
+   The 402 response carries the signed payment request (Section
+   6.5).  The sending service verifies it against the code
+   challenge in the reply and its queued message, and checks the
+   payee and the price against the record, before it shows the
+   challenge to anyone.
 
    The sending service recomputes the token from its queued
    message, matches it, asks its user, then fetches the quote:
