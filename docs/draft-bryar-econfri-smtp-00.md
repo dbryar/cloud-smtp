@@ -440,8 +440,14 @@ Table of Contents
    this against the recipient of the message it sent, and MUST
    NOT pay a challenge whose URI fails the check.
 
-   The structure of the URI is at the discretion of the receiving
-   MTA operator, for example "https://pay.example.com/t/<token>".
+   A receiver SHOULD use the host "pay." followed by the recipient
+   domain, with the path "/t/<token>".  A fixed form gives people
+   one rule they can apply without trusting any link: the only
+   payment page is at "pay." and the domain they wrote to, which
+   they can type themselves (Section 11.10).
+
+   Otherwise the structure of the URI is at the discretion of the
+   receiving MTA operator.
    Because the token can be computed by anyone who knows the
    sender, recipient and MTA domain (Section 7.4), the URI SHOULD
    also carry a per-challenge secret that appears only in the SMTP
@@ -601,8 +607,8 @@ Table of Contents
 
    Direct payment ends for each sending service when it publishes
    a payment key (Section 6.2.1).  It is part of this Experimental
-   specification only, to let early deployments work; a later
-   revision is expected to remove it (Section 11.8).
+   specification only, to let early deployments work; it ends at
+   stage 3 of the deployment stages (Section 11.10).
 
    Which x402 networks and assets a receiver accepts is its own
    choice (Section 6.2); no other payment rails are permitted.
@@ -1202,7 +1208,8 @@ Table of Contents
    auto-generated mail (Auto-Submitted [RFC3834] other than "no",
    delivery status notifications, and list traffic).  Providers
    SHOULD present a challenge to their user in their own
-   interface rather than as a bare link in a bounce.
+   interface rather than as a bare link in a bounce, and a
+   provider that does so MUST NOT also show the bare link.
 
    A sending service that has published a payment key (Section
    6.2.1) MUST obtain its user's confirmation in its own
@@ -1288,6 +1295,72 @@ Table of Contents
    recipient (for example in Reply-To and an original-sender
    field), MUST carry its verdict on the message, and MUST NOT let
    the original sender's display name imitate an address.
+
+11.10.  Deployment Stages
+
+   ECONFRI is fully protected only when both sides support it: the
+   receiver signs its payment requests (Section 6.5), and the
+   sending service matches each challenge to mail it sent and
+   presents it in its own interface (Sections 6.2.1 and 11.7).
+   Until then a person may meet a payment request in a bounce,
+   which is the pattern that payment fraud imitates.  Deployment
+   therefore proceeds in stages.  Each stage keeps the measures of
+   the stages before it, and the condition for moving on is
+   measured, not dated.  The goal of the last stage is that no
+   person is ever asked to pay from an email message, so that any
+   such request is fraudulent by definition.
+
+   Stage 0, pilot.  The receiver computes and records challenges
+   but delivers all mail, and any payment uses a test network.
+   Move on when the receiver's measurements show that legitimate
+   mail is rarely challenged and that challenges reach senders
+   intact.
+
+   Stage 1, receiver only.  The receiver challenges and people may
+   pay directly (Section 6.2.2).  This stage creates the risk, so a
+   receiver in it:
+
+   -  MUST publish a receiver policy record with signing keys and
+      sign every payment request (Sections 6.4 and 6.5), so that
+      each wallet or sending service that adopts the checks is
+      protected from then on;
+   -  SHOULD use the fixed payment host of Section 6.1 and say in
+      the challenge text that it is the only payment page;
+   -  SHOULD keep "max" low and challenges rare, and MUST NOT
+      challenge authenticated first contact (Section 11.8);
+   -  MUST be able to turn direct payment off per domain, and MUST
+      turn it off on evidence of forged ECONFRI requests or
+      captured payment signatures;
+   -  SHOULD monitor its challenge rate and report forged ECONFRI
+      requests to the anti-phishing reporting channels it uses.
+
+   Stage 1 is for a limited number of receivers.  The extension
+   SHOULD NOT be deployed widely, or promoted to end users, in this
+   stage.  Move on when at least one sending service implements
+   Section 6.2.1 and at least one wallet makes the checks of
+   Section 6.5.
+
+   Stage 2, sender support.  Sending services publish payment keys
+   and present challenges in their own interface, and wallets make
+   the checks of Section 6.5.  Direct payment remains only for
+   senders whose service has not published a policy (Section
+   6.2.1).  A receiver measures the share of its challenges that
+   go to senders with a payment policy.  Move on when most of them
+   do.
+
+   Stage 3, at scale.  Direct payment ends.  A receiver answers a
+   sender that has no payment policy with a temporary failure or a
+   rejection without challenge, never with a payment link that a
+   person would see.  Every payment is made in the interface of a
+   service the person already uses.  The rule that anti-phishing
+   education can then teach is absolute: a payment request in an
+   email, a bounce or a web page reached from one is never
+   genuine.
+
+   A receiver that cannot meet a stage's measures stays in the
+   earlier stage.  Evidence of forged requests or captured
+   signatures in use returns direct payment to stage 0 for every
+   receiver that observes it.
 
 
 12.  IANA Considerations
