@@ -106,7 +106,7 @@ Every prior attempt at economic friction for email has failed for one of three r
 
 ### 3.1 Design Principles
 
-1. **First contact is free for authenticated senders.** Unknown senders start at neutral reputation (score 50 on a 0-100 scale). The gate uses a trust score that also weighs authentication, so a new sender that passes SPF, DKIM and DMARC scores 62.5 and sends without restriction. A new sender with SPF alone scores about 46. That is below the threshold, but SPF alone can pass for anyone on shared infrastructure, so a receiver charges only senders signed by their own domain's DKIM: an SPF-only sender below 50 is refused with a generic rejection, not offered a price. One that passes neither SPF nor DKIM is refused before scoring. Any system that gates properly authenticated first contact will fail to achieve adoption because it breaks a fundamental expectation of email.
+1. **First contact is free for authenticated senders, at ordinary volume.** Unknown senders start at neutral reputation (score 50 on a 0-100 scale). The gate uses a trust score that also weighs authentication, so a new sender that passes SPF, DKIM and DMARC scores 62.5 and sends without restriction. A new sender with SPF alone scores about 46. That is below the threshold, but SPF alone can pass for anyone on shared infrastructure, so a receiver charges only senders signed by their own domain's DKIM: an SPF-only sender below 50 is refused with a generic rejection, not offered a price. One that passes neither SPF nor DKIM is refused before scoring. Any system that gates ordinary authenticated first contact will fail to achieve adoption because it breaks a fundamental expectation of email. Volume is different: authentication is cheap, so a new domain could send its first wave free and be abandoned before complaints arrive. Each receiver therefore publishes a first-contact allowance (for example 20 new recipients a day). A new sender writing to more than that pays the base price for the rest, like postage on a mailout. At about one sale per 12.5 million spam messages (Kanich et al., 2008), spam earns under 0.00001 USD a message, so a 0.0001 USD price makes a mass campaign lose money, while one cold introduction costs a fraction of a cent, far less than a stamp.
 
 2. **Payment is triggered only by bad behavior.** The gate activates when a sender's reputation drops below 50 as a result of their own actions: spam complaints, content filter hits, bounce rates, lack of engagement.
 
@@ -325,7 +325,7 @@ Domains could optionally share reputation signals, creating a distributed reputa
 
 ### "This is a paywall on email."
 
-No. First contact from an authenticated sender is free. Payment is triggered only by the sender's own bad behavior. A sender who sends wanted email never encounters the gate. This is closer to a traffic fine than a toll booth -- you only pay if you break the rules.
+No. First contact from an authenticated sender is free at ordinary volume; only a new sender writing to many recipients at once pays, at postage rates for a fraction of a cent. Payment is triggered only by the sender's own bad behavior. A sender who sends wanted email never encounters the gate. This is closer to a traffic fine than a toll booth -- you only pay if you break the rules.
 
 ### "Spammers will just create infinite identities."
 

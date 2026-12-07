@@ -88,6 +88,15 @@ Table of Contents
    attention.  Rao and Reiley [RAO2012] measured this externality at
    a ratio of approximately 100:1 (social cost to spammer revenue).
 
+   That revenue is very small per message.  A measurement of a
+   large spam campaign [KANICH2008] found about one sale per 12.5
+   million messages, at about 100 USD per sale: under 0.00001 USD
+   per message.  Mass campaigns are viable only because sending is
+   almost free.  A price of 0.0001 USD per message (Appendix B)
+   makes each message cost more than it earns, while a person or
+   business writing to someone new pays a small fraction of a
+   cent, far less than the postage on a letter.
+
    Prior attempts to address this asymmetry through computational
    proof-of-work [HASHCASH] failed because the cost could be
    amortized by specialized hardware and botnets.  Sender
@@ -102,7 +111,9 @@ Table of Contents
    extension is designed so that:
 
    (a)  Unknown senders that authenticate as their own domain are
-        never challenged (neutral reputation is at the threshold);
+        not challenged for first contact at low volume; one that
+        writes to many new recipients pays a small price for the
+        rest, as a mailout pays postage (Section 4.5);
 
    (b)  The cost of a challenge is determined by the receiving
         domain's local policy and the sender's reputation;
@@ -243,7 +254,9 @@ Table of Contents
    (c)  The gate threshold MUST NOT be set above 50, and a message
         from an unknown sender that passes SPF [RFC7208] and carries
         a valid DKIM [RFC6376] signature from its envelope sender's
-        organization MUST NOT be challenged.  A score that weighs
+        organization MUST NOT be challenged while the sender is
+        within the receiver's first-contact allowance (Section
+        4.5).  A score that weighs
         authentication may place a sender with weaker authentication
         below the threshold; such a sender cannot be challenged
         (Section 11.6 (c)) and receives a rejection without a
@@ -302,6 +315,36 @@ Table of Contents
    network, and to the network.  Without this rule an attacker can
    spoof a domain into a low score, and the domain's legitimate
    users are then challenged (Section 11.8).
+
+
+4.5.  First-Contact Allowance
+
+   Authentication is cheap: a new domain with valid SPF and DKIM
+   can be set up for a few dollars.  If every unknown authenticated
+   sender were free, a campaign could rotate through new domains
+   and send each one's first wave free, abandoning it before
+   complaints accumulate.  A receiver therefore limits free first
+   contact by volume.
+
+   The first-contact allowance is a number of distinct recipients
+   at the receiving domain and a period.  An unknown sender (keyed
+   by the MTA domain of Section 7.3, which a campaign cannot vary
+   per message without new domains) is not challenged for messages
+   to its first recipients within the allowance.  Beyond it, the
+   receiver MAY challenge it at the base price, the price at the
+   gate threshold (Appendix B); it MUST NOT charge an unknown
+   sender more than that.  Once the sender has history, its
+   reputation (Section 4.1) decides instead.
+
+   The allowance is local policy.  A receiver SHOULD publish it in
+   its receiver policy record (Section 6.4), so that a sending
+   provider can tell a receiver applying its published allowance
+   from one charging authenticated first contact unfairly (Section
+   11.8).  It SHOULD be large enough that a person or business
+   writing to new contacts at a domain in the ordinary course is
+   not challenged; receivers SHOULD set it from their own
+   measurement of first-contact volume from senders later found to
+   be legitimate.
 
 
 5.  Challenge Response Format
@@ -673,6 +716,9 @@ Table of Contents
            Section 6.2) can cost.  It MUST NOT exceed
            ECONFRI-MAX-PRICE (Section 11.6 (e)).  Default and upper
            bound: ECONFRI-MAX-PRICE.
+
+   fc:     The first-contact allowance (Section 4.5), as
+           "<recipients>/<hours>", e.g. "fc=20/24".
 
    s:      Selectors of the keys it signs payment requests with,
            separated by commas.  When present, every challenge from
@@ -1235,10 +1281,15 @@ Table of Contents
    requirements in Section 11.7 bound it per user.  In addition:
 
    -  A receiving MTA SHOULD NOT challenge a sender that passes
-      DMARC [RFC7489] and of which it holds no negative history.
-      An honest receiver can always meet this, so a provider
-      that sees authenticated first contacts being challenged
-      has evidence of a toll receiver.
+      DMARC [RFC7489] and of which it holds no negative history,
+      while the sender is within the receiver's published
+      first-contact allowance (Section 4.5).  An honest receiver
+      can always meet this, and a sending provider knows how many
+      distinct recipients at the domain it has written to, so a
+      provider that sees authenticated first contacts challenged
+      within the allowance, or a receiver that publishes no
+      allowance or a very small one, has evidence of a toll
+      receiver.
 
    -  Sending providers SHOULD track the share of their users'
       authenticated mail that each receiving domain challenges,
@@ -1327,7 +1378,8 @@ Table of Contents
    -  SHOULD use the fixed payment host of Section 6.1 and say in
       the challenge text that it is the only payment page;
    -  SHOULD keep "max" low and challenges rare, and MUST NOT
-      challenge authenticated first contact (Section 11.8);
+      challenge authenticated first contact within its published
+      first-contact allowance (Sections 4.5 and 11.8);
    -  MUST be able to turn direct payment off per domain, and MUST
       turn it off on evidence of forged ECONFRI requests or
       captured payment signatures;
@@ -1520,6 +1572,12 @@ Table of Contents
 
    [GOODMAIL] DMNews, "Goodmail Systems to Shut Down This Month",
               February 2011.
+
+   [KANICH2008] Kanich, C., Kreibich, C., Levchenko, K., Enright,
+              B., Voelker, G.M., Paxson, V., and Savage, S.,
+              "Spamalytics: An Empirical Analysis of Spam Marketing
+              Conversion", Proceedings of the 15th ACM Conference on
+              Computer and Communications Security (CCS), 2008.
 
    [RAO2012]  Rao, J.M. and Reiley, D.H., "The Economics of
               Spam", Journal of Economic Perspectives, Vol. 26,
