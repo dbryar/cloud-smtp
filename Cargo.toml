@@ -6,7 +6,7 @@ members = ["crates/core", "crates/filter", "crates/pay"]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/dbryar/cloud-smtp"
+repository = "https://github.com/nexustech-au/cloud-smtp"
 
 [workspace.dependencies]
 worker = "0.9.0"

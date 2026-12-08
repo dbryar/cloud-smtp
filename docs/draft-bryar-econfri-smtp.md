@@ -19,7 +19,7 @@ author:
   - name: Daniel Bryar
     org: Independent
     email: dbryar@gmail.com
-    uri: https://github.com/dbryar/cloud-smtp
+    uri: https://github.com/nexustech-au/cloud-smtp
 
 normative:
   RFC3463:
@@ -737,7 +737,7 @@ Payment records SHOULD NOT share a store whose exhaustion by reputation data cou
 
 This section records the status of known implementations, as described in {{RFC7942}}.
 
-A reference implementation, cloud-smtp, is available at https://github.com/dbryar/cloud-smtp under the Apache 2.0 license.  It runs on Cloudflare Workers behind Cloudflare Email Routing, a hosted MX that decides after DATA, so it implements the hold-and-release profile without the EHLO keyword ({{extension-behavior}}).  The platform prefixes its own reply code, so challenges are sent as "555 5.7.1 ECONFRI 402 ...".  Payment is x402 version 2 ("exact" scheme, EIP-3009 authorizations {{EIP3009}}), USDC on the Base Sepolia test network, settled through public facilitators with failover.  A reference sending agent implements {{payment-by-the-sending-service}}.
+A reference implementation, cloud-smtp, is available at https://github.com/nexustech-au/cloud-smtp under the Apache 2.0 license.  It runs on Cloudflare Workers behind Cloudflare Email Routing, a hosted MX that decides after DATA, so it implements the hold-and-release profile without the EHLO keyword ({{extension-behavior}}).  The platform prefixes its own reply code, so challenges are sent as "555 5.7.1 ECONFRI 402 ...".  Payment is x402 version 2 ("exact" scheme, EIP-3009 authorizations {{EIP3009}}), USDC on the Base Sepolia test network, settled through public facilitators with failover.  A reference sending agent implements {{payment-by-the-sending-service}}.
 
 Results to December 2026:
 
