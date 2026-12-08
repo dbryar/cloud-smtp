@@ -1,12 +1,13 @@
 [package]
 name = "edge-mail-core"
-description = "Pure scoring, gate and token logic for the edge-mail gateway. No I/O, no Workers dependencies."
+description = "Pure scoring, verdict and hand-off logic for the edge-mail gateway. No I/O, no Workers dependencies."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+econfri-core.workspace = true
 serde.workspace = true
 sha2.workspace = true
 hex.workspace = true

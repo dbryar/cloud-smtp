@@ -1,0 +1,21 @@
+[package]
+name = "econfri-core"
+description = "ECONFRI (economic friction for SMTP): payment tokens, gate pricing, signed payment requests (PKCE + JWS), receiver policy records, and x402 / RFC 9421 helpers. Pure logic, no I/O."
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["smtp", "email", "spam", "x402", "payments"]
+categories = ["email", "cryptography"]
+rust-version = "1.85"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+ed25519-dalek.workspace = true
+
+[lints]
+workspace = true

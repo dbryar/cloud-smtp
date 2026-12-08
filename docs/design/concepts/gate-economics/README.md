@@ -33,7 +33,7 @@ token = hex(sha256(lower(mta_domain) | "|" | lower(mail_from) | "|" | lower(rcpt
 
 A single `|` replaces Go's `||` (owner: `||` reads as OR).
 
-**Unambiguity (Round 2):** a plain separator lets fields shift, e.g. `("a|b", "c", "d")` and `("a", "b|c", "d")` hash the same. Go's `||` had the same flaw. A local part may legally contain `|`, so `mail_from` keeps it. `mta_domain` (a domain) and `rcpt_to` (our own validated address) must not, and `token_hash` returns `None` if they do. The first and last `|` are then always the field boundaries. Implemented in `crates/core/src/gate.rs` with tests.
+**Unambiguity (Round 2):** a plain separator lets fields shift, e.g. `("a|b", "c", "d")` and `("a", "b|c", "d")` hash the same. Go's `||` had the same flaw. A local part may legally contain `|`, so `mail_from` keeps it. `mta_domain` (a domain) and `rcpt_to` (our own validated address) must not, and `token_hash` returns `None` if they do. The first and last `|` are then always the field boundaries. Implemented in `crates/econfri/src/gate.rs` with tests.
 
 ## Open Questions
 - ⏸️ What is `mta_domain` under Email Routing (no HELO or rDNS)? Candidates: DKIM `d=`, SPF `smtp.mailfrom` domain. Shared with [challenge-flow](../challenge-flow/README.md).
