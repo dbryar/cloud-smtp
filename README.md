@@ -4,7 +4,7 @@
 
 cloud-smtp is an inbound mail gateway that puts a price on unwanted mail. Senders in good standing pay nothing, ever. Senders with a bad reputation can still reach you, but only by paying, and the price climbs steeply as their reputation falls. Payment never buys reputation back. It is the reference implementation of **ECONFRI** (economic friction), a proposed SMTP extension for payment-to-receive, and it runs today in Rust on Cloudflare's Email Routing.
 
-> **Status:** phase 1 (platform spikes) is complete and proven on live mail from Gmail and Postfix. Scoring (phase 2) and the payment rail (phase 5) are next. See [`docs/design/STATUS.md`](docs/design/STATUS.md).
+> **Status:** live on two test domains. Scoring, challenges, the x402 payment rail (USDC on the Base Sepolia test network) and signed payment requests are built and tested on real mail from Gmail, Microsoft 365 and Postfix. Mainnet payment is not yet enabled. See [`docs/design/STATUS.md`](docs/design/STATUS.md).
 
 ## Why spam still wins
 
@@ -136,6 +136,10 @@ The Wrangler configs are generated from committed templates, so each deployment 
 - **[Design status](docs/design/STATUS.md)**: the current design, decisions, spike results and open questions
 
 An earlier Go implementation (a standalone SMTP server) was removed after the Rust rewrite. It's in the git history: `git show 52a8260:legacy/go/README.md`.
+
+## Contributing
+
+Contributions are welcome: bug reports, reviews of the Internet-Draft, and code. See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
 
 ## License
 

@@ -398,7 +398,7 @@ Contracts
 These are the interfaces between the parts. Field names follow the Go DeliveryEnvelope and payment JSON where they exist, so the docs and the IETF draft stay consistent.
 Ingest queue message (filter to ingest; one per accepted recipient)<.eml",
   "envelopeFrom": "sender@example.net",
-  "envelopeTo": "dan@bryar.com.au",
+  "envelopeTo": "alerts@example.com",
   "remoteAddr": "203.0.113.7",
   "receivedAt": 1764842400,
   "auth": { "spf": "pass", "dkim": "pass", "dmarc": "pass", "dkimKeyFp": "sha256:..." },
