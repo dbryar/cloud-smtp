@@ -1,0 +1,17 @@
+name: Internet-Draft comment
+description: A comment on the ECONFRI Internet-Draft.
+labels: [draft]
+body:
+  - type: input
+    id: section
+    attributes:
+      label: Section
+      description: The section number or heading.
+    validations:
+      required: true
+  - type: textarea
+    id: comment
+    attributes:
+      label: Comment
+    validations:
+      required: true
