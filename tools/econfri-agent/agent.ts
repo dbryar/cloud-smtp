@@ -75,6 +75,11 @@ function parse402(text: string) {
 
 type Policy = { pay: [string, string][]; maxMusd: number; selectors: string[]; testing: boolean };
 const MAX_PRICE_MUSD = 1_000_000;
+/// Known test networks (CAIP-2). Anything else counts as a main network.
+const TESTNETS = new Set([
+  "eip155:84532", "eip155:11155111", "eip155:421614", "eip155:11155420", "eip155:80002", "eip155:43113",
+  "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "solana:4uhcVJyU9pJkvQyS88uRDiswHXSammHg",
+]);
 
 const musd = (s: string) => {
   const [w, f = ""] = s.trim().split(".");
@@ -321,6 +326,9 @@ async function quote(payUrl: string) {
 
 /// Runs the signed-request checks and throws on a failure, unless the domain is testing.
 async function mustPass(req: Requirements, ch: { token: string; c?: string }, rcpt: string) {
+  // t=y means test-network payment only: refused outright, testing or not.
+  const { policy } = await policyFor(rcpt.split("@")[1].toLowerCase());
+  if (policy?.testing && !TESTNETS.has(req.network)) throw new Error(`refusing to pay: the receiver is testing (t=y) but asks for ${req.network}, not a test network`);
   const r = await checkRequest(req, ch, rcpt);
   if (!r.signed) return log("receiver doesn't sign its payment requests: token and link checks only");
   if (!r.failures.length) return log("signed payment request: all five checks pass");
@@ -467,6 +475,8 @@ async function checkRequestCmd() {
   const m = match(ch);
   if (!m.ok) return log(`REFUSE: ${m.why}`);
   const { req } = await quote(ch.pay);
+  const { policy } = await policyFor(m.q.rcpt.split("@")[1].toLowerCase());
+  if (policy?.testing && !TESTNETS.has(req.network)) return log(`FAIL t=y but ${req.network} isn't a test network: a payer must refuse`);
   const r = await checkRequest(req, ch, m.q.rcpt);
   if (!r.signed) return log(`${m.q.rcpt.split("@")[1]} doesn't sign its payment requests; nothing more to check`);
   if (!r.failures.length) return log(`PASS: signed payment request for ${m.q.messageId}, ${Number(req.amount) / 1e6} USD to ${req.payTo}`);

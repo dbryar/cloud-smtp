@@ -34,6 +34,8 @@ CHAIN_RPC_URL = "https://sepolia.base.org"
 # Signs payment requests with the secret REQUEST_SIGNING_KEY; the public key is published
 # at pay1._econfri-pay.<domain>.
 REQUEST_SIGNING_SELECTOR = "pay1"
+# Mirrors t=y in _econfri-pay: test-network payment only. Remove it with t=y for mainnet.
+POLICY_TESTING = "y"
 
 [[d1_databases]]
 binding = "REP_DB"

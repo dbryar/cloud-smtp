@@ -143,7 +143,26 @@ pub struct Policy {
     pub max_musd: MicroUsd,
     pub fc: Option<String>,
     pub selectors: Vec<String>,
+    /// `t=y`: the receiver takes test-network payment only ([`is_testnet`]).
     pub testing: bool,
+}
+
+/// CAIP-2 networks known to be test networks, whose coins have no value. A network not
+/// listed here is treated as a main network, so a `t=y` receiver can't be paid on it.
+pub const TESTNETS: &[&str] = &[
+    "eip155:84532",                            // Base Sepolia
+    "eip155:11155111",                         // Ethereum Sepolia
+    "eip155:421614",                           // Arbitrum Sepolia
+    "eip155:11155420",                         // OP Sepolia
+    "eip155:80002",                            // Polygon Amoy
+    "eip155:43113",                            // Avalanche Fuji
+    "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", // Solana devnet
+    "solana:4uhcVJyU9pJkvQyS88uRDiswHXSammHg", // Solana testnet
+];
+
+/// Whether `net` is a known test network.
+pub fn is_testnet(net: &str) -> bool {
+    TESTNETS.contains(&net)
 }
 
 /// ECONFRI-MAX-PRICE: 1 USD.
@@ -228,6 +247,9 @@ pub enum CheckError {
     Amount,
     /// (5) Expired.
     Expired,
+    /// The record has `t=y` and the transfer isn't on a known test network. Unlike the
+    /// five checks, a payer refuses this even while the receiver is testing.
+    MainnetWhileTesting,
 }
 
 /// Checks (1) to (5), on claims whose signature has already verified against the key
@@ -241,6 +263,9 @@ pub fn check(
     transfer: &Transfer<'_>,
     now: u64,
 ) -> Result<(), CheckError> {
+    if policy.testing && !is_testnet(transfer.net) {
+        return Err(CheckError::MainnetWhileTesting);
+    }
     let rcpt_domain = claims.rcpt.rsplit_once('@').map(|(_, d)| d);
     if rcpt_domain.map(str::to_ascii_lowercase) != Some(claims.iss.to_ascii_lowercase()) {
         return Err(CheckError::Issuer);
@@ -500,5 +525,21 @@ mod tests {
         assert_eq!(parse_musd("0.000631"), Some(631));
         assert_eq!(parse_musd("1"), Some(1_000_000));
         assert_eq!(parse_musd("abc"), None);
+    }
+
+    #[test]
+    fn a_testing_receiver_takes_testnet_payment_only() {
+        let c = claims();
+        let mainnet = Policy {
+            testing: true,
+            ..policy()
+        };
+        assert_eq!(
+            check(&c, &mainnet, C, ours, &transfer("0xabc", 631), 10),
+            Err(CheckError::MainnetWhileTesting)
+        );
+        assert!(is_testnet("eip155:84532"));
+        assert!(!is_testnet("eip155:8453"));
+        assert!(!is_testnet("eip155:999999"), "unknown means mainnet");
     }
 }

@@ -217,6 +217,20 @@ async fn gate(req: Request, ctx: RouteContext<()>, pay_route: bool) -> Result<Re
     }
 
     let rail = rail(env);
+    // The published record says `t=y`: take test-network payment only. Refuse rather
+    // than quote a main network the record says we don't accept.
+    if var(env, "POLICY_TESTING") == "y" && !payreq::is_testnet(&rail.network) {
+        worker::console_error!(
+            "POLICY_TESTING=y but X402_NETWORK {} isn't a testnet",
+            rail.network
+        );
+        return gone(
+            503,
+            "Payment unavailable",
+            "Payment isn't available right now. Try again later.",
+            "unavailable",
+        );
+    }
     let url = req.url()?;
     let url = format!(
         "{}://{}/t/{token}",
