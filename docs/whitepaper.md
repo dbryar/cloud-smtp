@@ -265,7 +265,7 @@ The SMTP payment gate is, in effect, the realization of HTTP 402's original visi
 
 ## 6. Implementation
 
-A reference implementation is available at `github.com/dbryar/cloud-smtp` under the Apache 2.0 license. It is written in Rust and runs on Cloudflare Workers behind Cloudflare Email Routing, so a domain needs no mail server of its own to deploy it:
+A reference implementation is available at `github.com/nexustech-au/cloud-smtp` under the Apache 2.0 license. It is written in Rust and runs on Cloudflare Workers behind Cloudflare Email Routing, so a domain needs no mail server of its own to deploy it:
 
 - **Filter Worker**: receives each inbound message from Email Routing, reads Cloudflare's authentication results (SPF, DKIM, DMARC and the client IP), greylists unknown senders, scores the sender, and delivers, challenges or rejects. Delivered mail is forwarded to another MTA or handed to an API, per domain. A domain can run in shadow mode first, where everything is delivered and the would-be verdict is only recorded.
 - **Payment Worker**: answers `402 Payment Required` in x402 version 2 for each token, with USDC on Base as the first rail, settled through public x402 facilitators with failover between them. A browser gets a page that pays from the person's own wallet; a sending service pays in a request signed with a key it publishes in DNS. A Durable Object per token makes holding, quoting and paying atomic, and paid messages are released through a queue.
