@@ -147,6 +147,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "econfri-core"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "ed25519"
 version = "2.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -174,6 +185,7 @@ dependencies = [
 name = "edge-mail-core"
 version = "0.1.0"
 dependencies = [
+ "econfri-core",
  "ed25519-dalek",
  "hex",
  "idna",

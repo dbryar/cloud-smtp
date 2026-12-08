@@ -1,0 +1,30 @@
+# Publishes econfri-core to crates.io when a tag `econfri-core-v<version>` is pushed.
+# Uses crates.io trusted publishing (OIDC), so no long-lived token is stored. The first
+# version is published by hand; trusted publishing is then configured on crates.io for
+# this repository, this workflow file and the `release` environment.
+name: Release econfri-core
+
+on:
+  push:
+    tags: ["econfri-core-v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tag matches the crate version
+        run: |
+          want="econfri-core-v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="econfri-core") | .version')"
+          test "$GITHUB_REF_NAME" = "$want" || { echo "tag $GITHUB_REF_NAME != $want"; exit 1; }
+      - run: cargo test -p econfri-core
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: cargo publish -p econfri-core
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

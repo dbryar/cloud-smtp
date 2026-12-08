@@ -25,6 +25,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: econfri-core packages for crates.io
+        run: cargo publish -p econfri-core --dry-run
 
   wasm:
     name: wasm32 build + wrangler dry-run (${{ matrix.worker }})
