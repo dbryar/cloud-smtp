@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "edge-mail-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "econfri-core",
  "ed25519-dalek",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "edge-mail-filter"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "edge-mail-core",
  "hex",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "edge-mail-pay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
  "edge-mail-core",
