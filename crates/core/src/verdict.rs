@@ -119,6 +119,17 @@ pub struct Inputs<'a> {
 
 /// The gate, with recipient rules on top: `block` rejects, `allow` skips the gate, and
 /// `quarantine`, `tag` and `flag` ride along on a delivered message.
+/// Applies the established-correspondence rule (draft section 4.6): a sender the recipient
+/// has written to or replied to is never challenged, so a challenge becomes a delivery.
+/// Rejects stay rejects. The caller checks the sender is authenticated (DMARC pass, or a
+/// DKIM signature from the envelope sender's domain) before calling this with `true`.
+pub fn exempt_correspondent(v: Verdict, established: bool) -> Verdict {
+    match v {
+        Verdict::Challenge { .. } if established => Verdict::Deliver { rule: None },
+        other => other,
+    }
+}
+
 pub fn decide(i: &Inputs<'_>) -> Verdict {
     let hit = i.rule.map(|r| RuleHit {
         id: r.id.clone(),
@@ -310,5 +321,23 @@ mod tests {
             None
         );
         assert_eq!(Verdict::Challenge { price_musd: 1 }.outcome(), None);
+    }
+
+    #[test]
+    fn an_established_correspondent_is_never_challenged() {
+        let c = Verdict::Challenge { price_musd: 1000 };
+        assert_eq!(
+            exempt_correspondent(c.clone(), true),
+            Verdict::Deliver { rule: None }
+        );
+        assert_eq!(exempt_correspondent(c.clone(), false), c);
+        let r = Verdict::Reject {
+            why: RejectReason::Score,
+        };
+        assert_eq!(
+            exempt_correspondent(r.clone(), true),
+            r,
+            "rejects stay rejects"
+        );
     }
 }

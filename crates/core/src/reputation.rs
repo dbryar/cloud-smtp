@@ -31,12 +31,22 @@ pub enum Outcome {
     UserSpam,
     /// A recipient blocked the sender.
     UserBlocked,
+    /// A recipient wrote to the sender (the store reports each outgoing message to an
+    /// external address). Records an established correspondence (draft section 4.6) and
+    /// never moves a score, so it can't be used to launder a sender.
+    Contacted,
 }
 
 impl Outcome {
     /// Outcomes reported by a person, which get the per-event cap and per-recipient dedupe.
     pub fn is_complaint(self) -> bool {
         matches!(self, Self::UserSpam | Self::UserBlocked)
+    }
+
+    /// Outcomes that establish a correspondence between the recipient and the sender: a
+    /// reply from the sender to that recipient is then never challenged.
+    pub fn establishes_correspondence(self) -> bool {
+        matches!(self, Self::Replied | Self::Contacted)
     }
 }
 
@@ -60,6 +70,14 @@ pub struct DynamicsConfig {
     pub half_life_days: f64,
     /// Scores at or below this never decay upward: a bad actor can't wait it out.
     pub bad_actor_floor: f64,
+    /// Share of a change that an agent's report carries, compared with a person's.
+    pub agent_weight: f64,
+    /// Most a single report from an agent can move a score, either way.
+    pub agent_max_change: f64,
+    /// Most positive reports one tenant can count for one sender domain per day. Beyond
+    /// it they are recorded but don't raise the score, so one tenant's accounts can't
+    /// launder a sender.
+    pub tenant_daily_positive_cap: u32,
 }
 
 impl Default for DynamicsConfig {
@@ -77,6 +95,9 @@ impl Default for DynamicsConfig {
             max_complaint_loss: 25.0,
             half_life_days: 90.0,
             bad_actor_floor: 20.0,
+            agent_weight: 0.25,
+            agent_max_change: 2.0,
+            tenant_daily_positive_cap: 20,
         }
     }
 }
@@ -96,6 +117,7 @@ pub fn delta(current: f64, outcome: Outcome, repeat_complaint: bool, cfg: &Dynam
         Outcome::Filtered => cfg.base_filtered,
         Outcome::UserSpam => cfg.base_user_spam,
         Outcome::UserBlocked => cfg.base_user_blocked,
+        Outcome::Contacted => return 0.0,
     };
     if outcome.is_complaint() && repeat_complaint {
         return 0.0;

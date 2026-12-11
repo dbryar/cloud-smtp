@@ -36,18 +36,30 @@ The mail store reads this type through its git dependency on `edge_mail_core`, s
   "keys": { "sender": "sender@example.net", "domain": "example.net",
             "composite": ["mta.example", "example.net"], "ip": "203.0.113.7" },
   "released": false,
+  "score": 72.5,
   "verdict": { "...": "the filter's analysis; not part of the contract" }
 }
 ```
 
-- **One message per recipient.** The consumer is idempotent on `rawKey`.
+- **One message per recipient.** The consumer is idempotent on `rawKey`. The key is `stage/<ms>-<token prefix>-<hash of the message>.eml`: the token is the same for every message from one sender to one recipient, so the hash keeps two messages in the same millisecond apart.
 - **`to`** is the mailbox: the alias target if the recipient was an alias, else the recipient as received with any plus tag kept, so the store can tag by it. It is never the domain's `delivery_target`, which only names the store.
 - **`rcpt`** is the address as received. Feedback events and allow and block lists use it.
 - **`messageId` and `keys`** are what a feedback event needs (`feedback::Event::with_keys`). `keys` are already checked: the sender's domain is only included when the mail was signed by it.
+- **`score`** is the gate score (0 to 100) when the message was scored. It's absent for a paid release and when scoring failed. It is part of the contract, unlike `verdict`, so the store can decide how carefully to show a message without reading the filter's analysis. A paid release is paid for, not trusted.
 - **Released mail** (paid after a 402) has `released: true` and the original message, not the copy rewritten for `send_email`, so it keeps its From, DKIM and authentication results.
 - **Catch-all** is an alias with local part `*` naming a collector (owner, 2026-12-07). In API mode an address nobody has is accepted only when that collector exists; an exact alias or address always wins over it.
 - **Off-domain aliases** (an alias whose target is outside our domains) are a pre-storage route, not the store's job, and come in the next version.
+- **Adding a field** keeps `v: 1`: new fields are optional with a default, so a store pinned to an older release still decodes them, and an older message still decodes in a newer store. A breaking change needs `v: 2`, and the store ships a decoder for both before any producer sends it.
 - **The store owns** deleting `stage/` copies after ingest, an R2 lifecycle backstop on `stage/`, and the dead-letter queue, which Cloudflare configures on the consumer.
+
+## Feedback from the store
+
+The store sends `feedback::Event` to `edge-mail-feedback`, echoing `rcpt` (as `recipient`), `messageId` (as `message_id`) and `keys` exactly as received.
+
+- **`source`** is `user` for a person and `agent` for an agent acting in a mailbox. An agent's report carries a quarter of the change and moves a score by 2 points at most (`agent_weight`, `agent_max_change` in the dynamics config).
+- **`tenant`** names the store's tenant for the recipient. Positive reports are capped at 20 per tenant and sender domain per day (`tenant_daily_positive_cap`), so one tenant's accounts can't launder a sender. A report about mail from the recipient's own domain never moves that domain's score.
+- **`contacted`** is sent for every message a user sends to an external address (`Event::contacted`). It never moves a score. It and `replied` record the pair in `correspondents`. The filter never challenges an authenticated sender (DMARC pass, or the envelope sender's own DKIM) whom the recipient has written to or replied to in the last 18 months (draft §4.6, established correspondence). Rejects still apply.
+- **Decoding:** the consumer decodes each message on its own, so one that doesn't decode can't stop the batch. Failures go to the dead-letter queue `edge-mail-feedback-dlq` after five retries.
 
 ## Test domain (Round 3)
 

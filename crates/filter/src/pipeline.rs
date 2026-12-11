@@ -21,6 +21,10 @@ use mail_parser::MessageParser;
 use serde::Serialize;
 use worker::{Date, Env, ForwardableEmailMessage, Result};
 
+/// How long a correspondence lasts after the recipient last wrote to or replied to the
+/// sender: 18 months (the draft recommends at least 12).
+const CORRESPONDENCE_SECS: u64 = 548 * 86_400;
+
 /// The one reject text, for unknown recipients, rule blocks and low scores alike, so a
 /// reject reveals neither which mailboxes exist nor how a sender scored.
 const GENERIC_REJECT: &str = "message refused by recipient policy";
@@ -75,6 +79,10 @@ struct Analysis {
     /// The gate score: trust after phishing penalties.
     #[serde(skip_serializing_if = "Option::is_none")]
     score: Option<f64>,
+    /// The recipient has written to or replied to this sender, so it isn't challenged
+    /// (draft section 4.6).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    correspondent: bool,
 }
 
 impl Analysis {
@@ -84,6 +92,7 @@ impl Analysis {
             rcpt,
             message_id: &self.message_id,
             keys: self.identity.keys(),
+            score: self.score,
             verdict: summary,
         }
     }
@@ -128,6 +137,7 @@ pub async fn handle(message: &ForwardableEmailMessage, env: &Env) -> Result<()> 
                 rcpt: &to,
                 message_id: &handoff::message_id(parsed.as_ref(), &raw),
                 keys: id.keys(),
+                score: None,
                 verdict: &serde_json::json!({ "error": e.to_string() }),
             };
             deliver::deliver(message, env, &domain, &dir, &raw, &headers, facts).await?;
@@ -354,6 +364,7 @@ async fn analyse(
         trust: None,
         phishing: Vec::new(),
         score: None,
+        correspondent: false,
     };
     // In shadow mode nobody retries a defer, so a would-be defer is only noted (in the
     // analysis and the shadow header) and the message is scored anyway; otherwise
@@ -487,6 +498,29 @@ async fn analyse(
             && a.auth.as_ref().and_then(|x| x.spf.as_deref()) == Some("pass"),
         cost: &cfg.cost,
     });
+    // Only a challenge can be lifted, and only for an authenticated sender: DMARC for the
+    // From address, or the envelope sender's own DKIM signature. The lookup runs only then.
+    if matches!(a.verdict, Verdict::Challenge { .. }) {
+        let mut addrs = Vec::new();
+        if a.dmarc_pass {
+            addrs.push(from_address.to_ascii_lowercase());
+        }
+        if a.identity.domain_signed {
+            addrs.push(from.to_ascii_lowercase());
+        }
+        if !addrs.is_empty() {
+            let since = now_secs().saturating_sub(CORRESPONDENCE_SECS);
+            match store::correspondent(env, to, &addrs, since).await {
+                Ok(true) => {
+                    a.correspondent = true;
+                    a.verdict = verdict::exempt_correspondent(a.verdict.clone(), true);
+                }
+                Ok(false) => {}
+                // A failed lookup leaves the challenge: the sender can still pay.
+                Err(e) => worker::console_error!("correspondent lookup failed: {e}"),
+            }
+        }
+    }
     a.trust = Some(trust_score);
     a.phishing = findings;
     a.score = Some(score);

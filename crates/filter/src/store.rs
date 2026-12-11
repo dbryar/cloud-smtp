@@ -349,6 +349,25 @@ pub async fn reputation(env: &Env, id: &Identity, rcpt: &str) -> Result<Reputati
     })
 }
 
+/// Whether `rcpt` has written to or replied to any of `senders` since `since` (unix
+/// seconds): an established correspondence (draft section 4.6).
+pub async fn correspondent(env: &Env, rcpt: &str, senders: &[String], since: u64) -> Result<bool> {
+    let db = env.d1("REP_DB")?;
+    for sender in senders {
+        let hit = stmt(
+            &db,
+            "SELECT 1 AS hit FROM correspondents              WHERE recipient = ?1 AND correspondent = ?2 AND last_at >= ?3 LIMIT 1",
+            &[s(&rcpt.trim().to_ascii_lowercase()), s(sender), n(since as f64)],
+        )?
+        .first::<serde_json::Value>(None)
+        .await?;
+        if hit.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Applies one feedback event to every identity it names. Idempotent: an event already
 /// recorded (same message, recipient and outcome) changes nothing. The event row and the
 /// score writes go in one batch (a D1 transaction), so a failure leaves neither behind and
@@ -375,14 +394,57 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
          WHERE message_id = ?1 AND recipient = ?2 AND outcome_type = ?3",
         &[s(&ev.message_id), s(&ev.recipient), s(&outcome)],
     )?);
+    // Positive reports this tenant has already counted for this sender domain today.
+    reads.push(stmt(
+        &db,
+        "SELECT count(*) AS n FROM feedback_events WHERE tenant = ?1 AND sender_domain = ?2          AND score_delta > 0 AND created_at >= ?3",
+        &[
+            s(ev.tenant.as_deref().unwrap_or_default()),
+            s(ev.sender_domain.as_deref().unwrap_or_default()),
+            n(at - 86_400.0),
+        ],
+    )?);
     let r = db.batch(reads).await?;
     if !r[5].results::<serde_json::Value>()?.is_empty() {
         return Ok(()); // already applied
     }
     let repeat = ev.outcome.is_complaint() && !r[4].results::<serde_json::Value>()?.is_empty();
+    #[derive(Deserialize)]
+    struct Count {
+        n: f64,
+    }
+    let tenant_count = r[6].results::<Count>()?.first().map_or(0.0, |c| c.n);
+    let positive_capped =
+        ev.tenant.is_some() && tenant_count >= f64::from(cfg.tenant_daily_positive_cap);
     let step = |row: Option<ScoreRow>| {
-        feedback::next(row.map(|x| x.stored()), ev.at, ev.outcome, repeat, cfg)
+        feedback::next_for(
+            row.map(|x| x.stored()),
+            ev.at,
+            ev.outcome,
+            repeat,
+            &ev.source,
+            positive_capped,
+            cfg,
+        )
     };
+    // A report that establishes a correspondence records the pair, whatever else it does.
+    let pair = ev.outcome.establishes_correspondence().then(|| {
+        stmt(
+            &db,
+            "INSERT INTO correspondents (recipient, correspondent, last_at) VALUES (?1, ?2, ?3)              ON CONFLICT (recipient, correspondent) DO UPDATE SET              last_at = max(last_at, excluded.last_at)",
+            &[s(&ev.recipient), s(&ev.sender), n(at)],
+        )
+    });
+    // `contacted` never moves a score, and nor does a store's report about mail from its
+    // own domain: only the event row (for idempotency) and the pair are written.
+    if ev.outcome == edge_mail_core::reputation::Outcome::Contacted || ev.is_own_domain() {
+        let mut writes = vec![event_row(&db, ev, &outcome, 0.0, at)?];
+        if let Some(p) = pair {
+            writes.push(p?);
+        }
+        db.batch(writes).await?;
+        return Ok(());
+    }
     // A pipeline outcome is one more message; a recipient's later report is not.
     let counted = matches!(
         ev.outcome,
@@ -453,24 +515,39 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
             &[s(mta), s(dom), n(score), n(at), msg, bad(delta)],
         )?);
     }
-    writes.push(stmt(
-        &db,
+    writes.push(event_row(&db, ev, &outcome, sender_delta, at)?);
+    if let Some(p) = pair {
+        writes.push(p?);
+    }
+    db.batch(writes).await?;
+    Ok(())
+}
+
+/// The `feedback_events` row that makes an event idempotent.
+fn event_row(
+    db: &D1Database,
+    ev: &Event,
+    outcome: &str,
+    delta: f64,
+    at: f64,
+) -> Result<D1PreparedStatement> {
+    stmt(
+        db,
         "INSERT INTO feedback_events (message_id, outcome_type, sender_address, sender_domain, \
-         recipient, score_delta, source, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-         ON CONFLICT DO NOTHING",
+         recipient, score_delta, source, tenant, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT DO NOTHING",
         &[
             s(&ev.message_id),
-            s(&outcome),
+            s(outcome),
             s(&ev.sender),
             s(ev.sender_domain.as_deref().unwrap_or_default()),
             s(&ev.recipient),
-            n(sender_delta),
+            n(delta),
             s(&ev.source),
+            ev.tenant.as_deref().map_or(JsValue::NULL, s),
             n(at),
         ],
-    )?);
-    db.batch(writes).await?;
-    Ok(())
+    )
 }
 
 fn ev_keys(ev: &Event) -> Keys {

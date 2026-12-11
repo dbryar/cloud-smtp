@@ -9,6 +9,18 @@ use crate::identity::Identity;
 use crate::reputation::{self, DynamicsConfig, NEUTRAL, Outcome};
 use serde::{Deserialize, Serialize};
 
+/// The `source` values an event can carry.
+pub mod source {
+    /// The filter's own verdict.
+    pub const PIPELINE: &str = "pipeline";
+    /// The verdict a domain in shadow mode would have got.
+    pub const SHADOW: &str = "shadow";
+    /// A person, through their mail store.
+    pub const USER: &str = "user";
+    /// An agent acting in a mailbox. Weighted and capped ([`super::next_for`]).
+    pub const AGENT: &str = "agent";
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     pub v: u8,
@@ -25,6 +37,10 @@ pub struct Event {
     pub ip_key: Option<String>,
     /// Unix seconds.
     pub at: u64,
+    /// The mail store's tenant for the recipient, when a store sent the event. Positive
+    /// reports are capped per tenant and sender domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 impl Event {
@@ -60,7 +76,46 @@ impl Event {
             mta_domain: keys.composite.map(|(m, _)| m),
             ip_key: keys.ip,
             at,
+            tenant: None,
         }
+    }
+
+    /// The same event, attributed to a mail store tenant.
+    pub fn for_tenant(mut self, tenant: &str) -> Self {
+        self.tenant = Some(tenant.to_string());
+        self
+    }
+
+    /// The store's report that `recipient` (its user) wrote to `correspondent` in the
+    /// message `message_id`. It establishes a correspondence and never moves a score.
+    pub fn contacted(
+        message_id: &str,
+        recipient: &str,
+        correspondent: &str,
+        source: &str,
+        at: u64,
+    ) -> Self {
+        let correspondent = correspondent.trim().to_ascii_lowercase();
+        Self {
+            v: 1,
+            message_id: message_id.to_string(),
+            recipient: recipient.trim().to_ascii_lowercase(),
+            outcome: Outcome::Contacted,
+            source: source.to_string(),
+            sender_domain: None,
+            sender: correspondent,
+            mta_domain: None,
+            ip_key: None,
+            at,
+            tenant: None,
+        }
+    }
+
+    /// Whether the sender is in the recipient's own domain: a store's report about its own
+    /// users' mail never moves that domain's reputation.
+    pub fn is_own_domain(&self) -> bool {
+        let rcpt_domain = self.recipient.rsplit_once('@').map(|(_, d)| d);
+        matches!((rcpt_domain, self.sender_domain.as_deref()), (Some(r), Some(s)) if r == s)
     }
 }
 
@@ -88,6 +143,31 @@ pub fn next(
 ) -> (f64, f64) {
     let current = stored.map_or(NEUTRAL, |s| effective(s, now, cfg));
     let new = reputation::apply(current, outcome, repeat_complaint, cfg);
+    (new, new - current)
+}
+
+/// [`next`] for an event from `source`: an agent's report carries `agent_weight` of the
+/// change, capped at `agent_max_change` either way, and a positive change is dropped when
+/// `positive_capped` (the tenant's daily cap for this sender domain is used up).
+pub fn next_for(
+    stored: Option<Stored>,
+    now: u64,
+    outcome: Outcome,
+    repeat_complaint: bool,
+    source: &str,
+    positive_capped: bool,
+    cfg: &DynamicsConfig,
+) -> (f64, f64) {
+    let current = stored.map_or(NEUTRAL, |s| effective(s, now, cfg));
+    let (_, mut d) = next(stored, now, outcome, repeat_complaint, cfg);
+    if source == source::AGENT {
+        let cap = cfg.agent_max_change.abs();
+        d = (d * cfg.agent_weight).clamp(-cap, cap);
+    }
+    if positive_capped && d > 0.0 {
+        d = 0.0;
+    }
+    let new = reputation::clamp(current + d);
     (new, new - current)
 }
 
@@ -139,6 +219,85 @@ mod tests {
         assert_eq!((s, d), (50.0, 0.0));
         let (s, _) = next(None, 0, Outcome::UserSpam, false, &cfg);
         assert_eq!(s, 25.0);
+    }
+
+    #[test]
+    fn agent_reports_are_weighted_and_capped() {
+        let cfg = DynamicsConfig::default();
+        let (_, person) = next_for(None, 0, Outcome::UserSpam, false, source::USER, false, &cfg);
+        let (_, agent) = next_for(
+            None,
+            0,
+            Outcome::UserSpam,
+            false,
+            source::AGENT,
+            false,
+            &cfg,
+        );
+        assert_eq!(person, -25.0);
+        assert_eq!(agent, -2.0, "a quarter of -25 is capped at -2");
+        let (_, agent) = next_for(None, 0, Outcome::Replied, false, source::AGENT, false, &cfg);
+        assert_eq!(agent, 0.75);
+    }
+
+    #[test]
+    fn tenant_cap_drops_only_positive_changes() {
+        let cfg = DynamicsConfig::default();
+        let (_, d) = next_for(None, 0, Outcome::Replied, false, source::USER, true, &cfg);
+        assert_eq!(d, 0.0);
+        let (_, d) = next_for(None, 0, Outcome::UserSpam, false, source::USER, true, &cfg);
+        assert_eq!(d, -25.0);
+    }
+
+    #[test]
+    fn contacted_never_moves_a_score() {
+        let cfg = DynamicsConfig::default();
+        let (s, d) = next(None, 0, Outcome::Contacted, false, &cfg);
+        assert_eq!((s, d), (50.0, 0.0));
+        let e = Event::contacted(
+            "<out@example.org>",
+            "Dan@Example.org",
+            "Ann@Example.net",
+            "user",
+            9,
+        );
+        assert_eq!(
+            (e.recipient.as_str(), e.sender.as_str()),
+            ("dan@example.org", "ann@example.net")
+        );
+        assert!(e.outcome.establishes_correspondence());
+        let j = serde_json::to_value(&e).unwrap();
+        assert_eq!(j["outcome"], "contacted");
+        assert!(j.get("tenant").is_none(), "absent until set");
+        let e = e.for_tenant("t1");
+        assert_eq!(serde_json::to_value(&e).unwrap()["tenant"], "t1");
+    }
+
+    #[test]
+    fn old_events_without_tenant_still_decode() {
+        let j = serde_json::json!({
+            "v": 1, "message_id": "<m@x>", "recipient": "b@example.org", "outcome": "replied",
+            "source": "user", "sender": "a@example.net", "sender_domain": "example.net",
+            "mta_domain": null, "ip_key": null, "at": 1
+        });
+        let e: Event = serde_json::from_value(j).unwrap();
+        assert_eq!(e.tenant, None);
+        assert!(!e.is_own_domain());
+    }
+
+    #[test]
+    fn own_domain_is_detected() {
+        let id = Identity {
+            sender: "a@example.org".into(),
+            sender_domain: Some("example.org".into()),
+            mta_domain: None,
+            ip_key: None,
+            domain_signed: true,
+            return_path_signed: true,
+        };
+        assert!(
+            Event::new("<m>", "b@example.org", Outcome::Replied, "user", &id, 1).is_own_domain()
+        );
     }
 
     #[test]
