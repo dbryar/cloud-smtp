@@ -262,6 +262,14 @@ Messages to addresses the receiving domain publishes for first contact (for exam
 
 A receiver SHOULD publish its floor in its receiver policy record ({{receiver-policy-record}}) as a guaranteed minimum, so that a sending provider can tell a receiver applying its allowance from one charging authenticated first contact unfairly ({{toll-receivers-and-bounce-amplification}}).  It does not publish the computed allowance, which would reveal the approximate number of its mailboxes.
 
+## Established Correspondence {#established-correspondence}
+
+A reply is never charged.  A receiving MTA MUST NOT challenge a message from a sender with which its recipient has an established correspondence: the recipient has written to that sender address, or replied to a message from it, within a period of local policy (RECOMMENDED: at least 12 months).  Such a message is still subject to the receiver's other policies, but it is never offered a payment challenge.  A receiver that challenges a reply is charging for a conversation its own user started or continued, which is tolling ({{toll-receivers-and-bounce-amplification}}).
+
+The exemption applies only to a sender whose reputation can be attributed to its domain ({{reputation-binding}}): the message carries a valid DKIM signature from a domain in the sender's organization.  Otherwise anyone could claim a correspondent's address and pass without a challenge.
+
+A receiver learns of correspondence from its own users' mail: the mail store or submission service behind the receiving domain records the external addresses its users write to and reply to, and passes them to the receiving MTA.  A receiver that cannot see its users' outgoing mail SHOULD NOT enforce challenges on mailboxes whose users send mail.
+
 # Challenge Response Format {#challenge-response-format}
 
 ## Challenge Text {#challenge-text}
@@ -803,7 +811,13 @@ An agent that pays challenges automatically (an MTA, a mail provider, or a walle
 
 * apply the checks in {{payment-request-fraud}} (d) and (e), and the checks of {{signed-payment-request}} where the recipient's domain publishes signing keys ({{receiver-policy-record}}).
 
-It SHOULD enforce per-recipient-domain and per-period spending limits, SHOULD ask a person before paying a recipient domain for the first time, and MUST NOT pay automatically for auto-generated mail (Auto-Submitted {{RFC3834}} other than "no", delivery status notifications, and list traffic).  Providers SHOULD present a challenge to their user in their own interface rather than as a bare link in a bounce, and a provider that does so MUST NOT also show the bare link.
+It MUST NOT pay a challenge on a reply to mail it received from the challenged recipient, or on mail to a recipient that has written to the sender: both are established correspondence ({{established-correspondence}}), which an honest receiver never challenges.  It SHOULD treat such a challenge as evidence of a toll receiver ({{toll-receivers-and-bounce-amplification}}) and report it to the person rather than offer it for payment.
+
+It SHOULD enforce per-recipient-domain and per-period spending limits, and SHOULD ask a person before paying a recipient domain for the first time.  It MUST NOT pay automatically for mail sent in response to a message or to the action of someone other than the sender's owner: automatic replies (Auto-Submitted "auto-replied" {{RFC3834}}), confirmations and notifications that a third party can cause to be sent (such as a sign-up confirmation), delivery status notifications, and list traffic.
+
+Other auto-generated mail (Auto-Submitted "auto-generated"), such as a message an automated agent composes on its owner's behalf, MAY be paid automatically only within a spending mandate that the sender's owner has set for that sender.  The mandate MUST limit the price paid per message and the total per period, and the payer MUST ask a person before paying a recipient domain for the first time under it.  These rules keep a payer out of mail loops, bounce amplification and toll domains ({{toll-receivers-and-bounce-amplification}}): a third party can cause the first kind of mail to be sent to a toll domain, but not mail an owner's agent chooses to send, and a toll domain first reached by an agent still needs a person's approval.
+
+Providers SHOULD present a challenge to their user in their own interface rather than as a bare link in a bounce, and a provider that does so MUST NOT also show the bare link.
 
 A sending service that has published a payment key ({{payment-by-the-sending-service}}) MUST obtain its user's confirmation in its own interface before paying a challenge for that user's message, except where the user has configured automatic payment within limits.  For that service's users, the service's interface, not a link in a message, is the only place to pay.
 
@@ -814,6 +828,8 @@ A receiving domain sets its own prices.  A malicious operator, or an attacker wh
 The price ceiling bounds the loss per message, and the payer requirements in {{payer-requirements}} bound it per user.  In addition:
 
 * A receiving MTA SHOULD NOT challenge a sender that passes DMARC {{RFC7489}} and of which it holds no negative history, while the sender is within the floor of its first-contact allowance published in the receiver policy record ({{first-contact-allowance}}).  An honest receiver can always meet this, and a sending provider knows how many distinct recipients at the domain it has written to, so a provider that sees authenticated first contacts challenged within the published floor, or a receiver that publishes no floor or a floor of zero, has evidence of a toll receiver.
+
+* A challenge on a reply, or on mail to an established correspondent ({{established-correspondence}}), is evidence of a toll receiver in itself.  It is never paid, and a sending provider SHOULD count it against the challenging domain.
 
 * Sending providers SHOULD track the share of their users' authenticated mail that each receiving domain challenges, and SHOULD stop presenting, or warn about, challenges from domains whose rate is anomalous.
 
