@@ -60,6 +60,9 @@ max_batch_size = 25
 max_batch_timeout = 5
 max_retries = 5
 max_concurrency = 1
+# Events that never decode, or keep failing, land here for inspection (created by
+# DEPLOY.md's queue step).
+dead_letter_queue = "edge-mail-feedback-dlq"
 
 [[durable_objects.bindings]]
 name = "TOKEN"

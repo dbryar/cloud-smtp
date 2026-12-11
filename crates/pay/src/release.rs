@@ -86,6 +86,7 @@ pub async fn run(env: &Env, job: &Job) -> Result<String> {
                 received_at: worker::Date::now().as_millis() / 1000,
                 keys: id.keys(),
                 released: true,
+                score: None,
                 verdict: serde_json::json!({ "action": "accept", "released": true, "token": job.token }),
             };
             env.queue("DELIVER_QUEUE")?.send(body).await?;

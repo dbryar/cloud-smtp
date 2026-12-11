@@ -26,15 +26,25 @@ async fn email(message: ForwardableEmailMessage, env: Env, _ctx: Context) -> Res
     pipeline::handle(&message, &env).await
 }
 
-/// Applies feedback events to reputation. Configured with `max_concurrency = 1`.
+/// Applies feedback events to reputation. Configured with `max_concurrency = 1` and a
+/// dead-letter queue. Each message is decoded on its own, so one that doesn't decode can't
+/// stop the batch: it is retried into the dead-letter queue for someone to look at.
 #[event(queue)]
-async fn queue(batch: MessageBatch<Event>, env: Env, _ctx: Context) -> Result<()> {
+async fn queue(batch: MessageBatch<serde_json::Value>, env: Env, _ctx: Context) -> Result<()> {
     let cfg = pipeline::load_config(&env).await;
     for m in batch.messages()? {
-        match store::apply_feedback(&env, m.body(), &cfg.dynamics).await {
+        let ev: Event = match serde_json::from_value(m.body().clone()) {
+            Ok(ev) => ev,
+            Err(e) => {
+                worker::console_error!("feedback message {} doesn't decode: {e}", m.id());
+                m.retry();
+                continue;
+            }
+        };
+        match store::apply_feedback(&env, &ev, &cfg.dynamics).await {
             Ok(()) => m.ack(),
             Err(e) => {
-                worker::console_error!("feedback {} failed, retrying: {e}", m.body().message_id);
+                worker::console_error!("feedback {} failed, retrying: {e}", ev.message_id);
                 m.retry();
             }
         }

@@ -38,6 +38,7 @@ You need a Cloudflare account with the mail domains on Cloudflare DNS, [bun](htt
    bunx wrangler r2 bucket create edge-mail-messages
    bunx wrangler queues create edge-mail-deliver
    bunx wrangler queues create edge-mail-feedback
+   bunx wrangler queues create edge-mail-feedback-dlq
    bunx wrangler queues create edge-mail-release
    ```
 2. **Set lifecycle rules** on the bucket: held mail expires after 7 days at most, release markers after 30:

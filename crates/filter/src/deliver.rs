@@ -15,6 +15,8 @@ pub struct Facts<'a> {
     pub rcpt: &'a str,
     pub message_id: &'a str,
     pub keys: Keys,
+    /// The gate score, when the message was scored.
+    pub score: Option<f64>,
     /// The filter's analysis, passed along for display and debugging.
     pub verdict: &'a serde_json::Value,
 }
@@ -85,12 +87,7 @@ async fn stage(
     facts: Facts<'_>,
 ) -> Result<String> {
     let now = Date::now().as_millis();
-    let key = format!(
-        "stage/{now}-{}.eml",
-        facts.verdict["token"]
-            .as_str()
-            .map_or("x", |t| &t[..t.len().min(16)])
-    );
+    let key = stage_key(now, facts.verdict["token"].as_str(), raw);
     env.bucket("MESSAGES")?
         .put(&key, raw.to_vec())
         .execute()
@@ -106,15 +103,42 @@ async fn stage(
         received_at: now / 1000,
         keys: facts.keys,
         released: false,
+        score: facts.score,
         verdict: facts.verdict.clone(),
     };
     env.queue("DELIVER_QUEUE")?.send(body).await?;
     Ok(format!("staged {key}"))
 }
 
+/// The staged copy's key: the time, the token prefix, and a hash of the message itself.
+/// The token is the same for every message from one sender to one recipient, so without
+/// the hash two messages in the same millisecond would overwrite each other.
+fn stage_key(now_ms: u64, token: Option<&str>, raw: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let t = token.map_or("x", |t| &t[..t.len().min(16)]);
+    let h = hex::encode(&Sha256::digest(raw)[..8]);
+    format!("stage/{now_ms}-{t}-{h}.eml")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_keys_differ_for_different_messages_in_the_same_millisecond() {
+        let a = stage_key(1, Some("abcdef0123456789zz"), b"one");
+        let b = stage_key(1, Some("abcdef0123456789zz"), b"two");
+        assert_ne!(a, b);
+        assert!(
+            a.starts_with("stage/1-abcdef0123456789-") && a.ends_with(".eml"),
+            "{a}"
+        );
+        assert_eq!(
+            a,
+            stage_key(1, Some("abcdef0123456789zz"), b"one"),
+            "same message, same key"
+        );
+    }
 
     fn domain(mode: &str, target: &str) -> Domain {
         Domain {

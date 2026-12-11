@@ -40,6 +40,11 @@ pub struct Delivery {
     /// Delivered after a paid 402 challenge rather than straight away.
     #[serde(default)]
     pub released: bool,
+    /// The filter's gate score for this message (0 to 100), when it was scored. Absent for
+    /// a paid release and when scoring failed. A store can use it to decide how carefully
+    /// to show the message; a paid release is paid for, not trusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
     /// The filter's analysis, for display and debugging. Its shape isn't part of the
     /// contract; use the fields above.
     pub verdict: serde_json::Value,
@@ -103,6 +108,7 @@ mod tests {
                 ip: Some("192.0.2.1".into()),
             },
             released: false,
+            score: Some(72.5),
             verdict: serde_json::json!({}),
         };
         let v = serde_json::to_value(&d).unwrap();
@@ -121,7 +127,20 @@ mod tests {
         ] {
             assert!(v.get(k).is_some(), "missing {k}");
         }
+        assert_eq!(v["score"], 72.5);
         let back: Delivery = serde_json::from_value(v).unwrap();
         assert_eq!(back, d);
+    }
+
+    #[test]
+    fn a_delivery_without_the_newer_fields_still_decodes() {
+        let v = serde_json::json!({
+            "v": 1, "from": "a@example.net", "to": "dan@example.org", "rcpt": "dan@example.org",
+            "messageId": "<m@x>", "rawSize": 1, "rawKey": "stage/1-x.eml", "receivedAt": 1,
+            "keys": {"sender": "a@example.net", "domain": null, "composite": null, "ip": null},
+            "verdict": {}
+        });
+        let d: Delivery = serde_json::from_value(v).unwrap();
+        assert_eq!((d.released, d.score), (false, None));
     }
 }
