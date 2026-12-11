@@ -803,7 +803,11 @@ An agent that pays challenges automatically (an MTA, a mail provider, or a walle
 
 * apply the checks in {{payment-request-fraud}} (d) and (e), and the checks of {{signed-payment-request}} where the recipient's domain publishes signing keys ({{receiver-policy-record}}).
 
-It SHOULD enforce per-recipient-domain and per-period spending limits, SHOULD ask a person before paying a recipient domain for the first time, and MUST NOT pay automatically for auto-generated mail (Auto-Submitted {{RFC3834}} other than "no", delivery status notifications, and list traffic).  Providers SHOULD present a challenge to their user in their own interface rather than as a bare link in a bounce, and a provider that does so MUST NOT also show the bare link.
+It SHOULD enforce per-recipient-domain and per-period spending limits, and SHOULD ask a person before paying a recipient domain for the first time.  It MUST NOT pay automatically for mail sent in response to a message or to the action of someone other than the sender's owner: automatic replies (Auto-Submitted "auto-replied" {{RFC3834}}), confirmations and notifications that a third party can cause to be sent (such as a sign-up confirmation), delivery status notifications, and list traffic.
+
+Other auto-generated mail (Auto-Submitted "auto-generated"), such as a message an automated agent composes on its owner's behalf, MAY be paid automatically only within a spending mandate that the sender's owner has set for that sender.  The mandate MUST limit the price paid per message and the total per period, and the payer MUST ask a person before paying a recipient domain for the first time under it.  These rules keep a payer out of mail loops, bounce amplification and toll domains ({{toll-receivers-and-bounce-amplification}}): a third party can cause the first kind of mail to be sent to a toll domain, but not mail an owner's agent chooses to send, and a toll domain first reached by an agent still needs a person's approval.
+
+Providers SHOULD present a challenge to their user in their own interface rather than as a bare link in a bounce, and a provider that does so MUST NOT also show the bare link.
 
 A sending service that has published a payment key ({{payment-by-the-sending-service}}) MUST obtain its user's confirmation in its own interface before paying a challenge for that user's message, except where the user has configured automatic payment within limits.  For that service's users, the service's interface, not a link in a message, is the only place to pay.
 

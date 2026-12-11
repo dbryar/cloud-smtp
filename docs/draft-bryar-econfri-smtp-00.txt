@@ -136,19 +136,19 @@ Internet-Draft                   ECONFRI                   December 2026
      11.5.  Privacy  . . . . . . . . . . . . . . . . . . . . . . . .  27
      11.6.  Payment-Request Fraud  . . . . . . . . . . . . . . . . .  27
      11.7.  Payer Requirements . . . . . . . . . . . . . . . . . . .  29
-     11.8.  Toll Receivers and Bounce Amplification  . . . . . . . .  29
+     11.8.  Toll Receivers and Bounce Amplification  . . . . . . . .  30
      11.9.  Paid Delivery and Laundering . . . . . . . . . . . . . .  31
      11.10. Deployment Stages  . . . . . . . . . . . . . . . . . . .  31
-   12. IANA Considerations . . . . . . . . . . . . . . . . . . . . .  32
-     12.1.  SMTP Service Extension Registration  . . . . . . . . . .  32
+   12. IANA Considerations . . . . . . . . . . . . . . . . . . . . .  33
+     12.1.  SMTP Service Extension Registration  . . . . . . . . . .  33
      12.2.  SMTP Enhanced Status Code Registration . . . . . . . . .  33
      12.3.  Well-Known URI Registration  . . . . . . . . . . . . . .  33
      12.4.  Underscored DNS Node Names . . . . . . . . . . . . . . .  33
-   13. References  . . . . . . . . . . . . . . . . . . . . . . . . .  33
-     13.1.  Normative References . . . . . . . . . . . . . . . . . .  33
+   13. References  . . . . . . . . . . . . . . . . . . . . . . . . .  34
+     13.1.  Normative References . . . . . . . . . . . . . . . . . .  34
      13.2.  Informative References . . . . . . . . . . . . . . . . .  35
-   Appendix A.  Example Sessions . . . . . . . . . . . . . . . . . .  36
-     A.1.  Unknown Sender (Accepted) . . . . . . . . . . . . . . . .  36
+   Appendix A.  Example Sessions . . . . . . . . . . . . . . . . . .  37
+     A.1.  Unknown Sender (Accepted) . . . . . . . . . . . . . . . .  37
      A.2.  Low-Reputation Sender (Challenged, Temporary Profile) . .  37
      A.3.  Very Low Reputation (Rejected Without Challenge)  . . . .  38
      A.4.  Hold-and-Release Profile (Challenged, Then Paid)  . . . .  38
@@ -1591,17 +1591,41 @@ Internet-Draft                   ECONFRI                   December 2026
       (Section 6.4).
 
    It SHOULD enforce per-recipient-domain and per-period spending
-   limits, SHOULD ask a person before paying a recipient domain for the
-   first time, and MUST NOT pay automatically for auto-generated mail
-   (Auto-Submitted [RFC3834] other than "no", delivery status
-   notifications, and list traffic).  Providers SHOULD present a
-   challenge to their user in their own interface rather than as a bare
-   link in a bounce, and a provider that does so MUST NOT also show the
-   bare link.
+   limits, and SHOULD ask a person before paying a recipient domain for
+   the first time.  It MUST NOT pay automatically for mail sent in
+   response to a message or to the action of someone other than the
+   sender's owner: automatic replies (Auto-Submitted "auto-replied"
+   [RFC3834]), confirmations and notifications that a third party can
+   cause to be sent (such as a sign-up confirmation), delivery status
+   notifications, and list traffic.
+
+   Other auto-generated mail (Auto-Submitted "auto-generated"), such as
+   a message an automated agent composes on its owner's behalf, MAY be
+   paid automatically only within a spending mandate that the sender's
+   owner has set for that sender.  The mandate MUST limit the price paid
+   per message and the total per period, and the payer MUST ask a person
+   before paying a recipient domain for the first time under it.  These
+   rules keep a payer out of mail loops, bounce amplification and toll
+   domains (Section 11.8): a third party can cause the first kind of
+   mail to be sent to a toll domain, but not mail an owner's agent
+   chooses to send, and a toll domain first reached by an agent still
+   needs a person's approval.
+
+   Providers SHOULD present a challenge to their user in their own
+   interface rather than as a bare link in a bounce, and a provider that
+   does so MUST NOT also show the bare link.
 
    A sending service that has published a payment key (Section 6.2.1)
    MUST obtain its user's confirmation in its own interface before
    paying a challenge for that user's message, except where the user has
+
+
+
+Bryar                     Expires 10 June 2027                 [Page 29]
+
+Internet-Draft                   ECONFRI                   December 2026
+
+
    configured automatic payment within limits.  For that service's
    users, the service's interface, not a link in a message, is the only
    place to pay.
@@ -1617,14 +1641,6 @@ Internet-Draft                   ECONFRI                   December 2026
    published support address, a sign-up flow, a compromised popular
    domain), this becomes large-scale payment solicitation delivered
    through legitimate mail systems.
-
-
-
-
-Bryar                     Expires 10 June 2027                 [Page 29]
-
-Internet-Draft                   ECONFRI                   December 2026
-
 
    The price ceiling bounds the loss per message, and the payer
    requirements in Section 11.7 bound it per user.  In addition:
@@ -1656,6 +1672,16 @@ Internet-Draft                   ECONFRI                   December 2026
    interface (Section 6.2.1 and Section 11.7) removes the advantage a
    toll receiver gains from genuine bounces.
 
+
+
+
+
+
+Bryar                     Expires 10 June 2027                 [Page 30]
+
+Internet-Draft                   ECONFRI                   December 2026
+
+
    The study cannot predict adoption, so the deployment guidance does
    not depend on it.  The added risk comes from a genuine flow that
    teaches people to enter payment details on a page reached from a
@@ -1672,15 +1698,6 @@ Internet-Draft                   ECONFRI                   December 2026
 
    *  Sending services SHOULD publish a payment key and match challenges
       to sent mail as soon as challenges appear in their users' bounces.
-
-
-
-
-
-Bryar                     Expires 10 June 2027                 [Page 30]
-
-Internet-Draft                   ECONFRI                   December 2026
-
 
    *  Implementations SHOULD stop offering direct payment if forged
       ECONFRI payment requests, or captured payment signatures, are
@@ -1714,6 +1731,13 @@ Internet-Draft                   ECONFRI                   December 2026
    stage is that no person is ever asked to pay from an email message,
    so that any such request is fraudulent by definition.
 
+
+
+Bryar                     Expires 10 June 2027                 [Page 31]
+
+Internet-Draft                   ECONFRI                   December 2026
+
+
    Stage 0, pilot.  The receiver computes and records challenges but
    delivers all mail, and any payment uses a test network.  Move on when
    the receiver's measurements show that legitimate mail is rarely
@@ -1730,13 +1754,6 @@ Internet-Draft                   ECONFRI                   December 2026
 
    *  SHOULD use the fixed payment host of Section 6.1 and say in the
       challenge text that it is the only payment page;
-
-
-
-Bryar                     Expires 10 June 2027                 [Page 31]
-
-Internet-Draft                   ECONFRI                   December 2026
-
 
    *  SHOULD keep "max" low and challenges rare, and MUST NOT challenge
       authenticated first contact within its published first-contact
@@ -1769,6 +1786,14 @@ Internet-Draft                   ECONFRI                   December 2026
    is absolute: a payment request in an email, a bounce or a web page
    reached from one is never genuine.
 
+
+
+
+Bryar                     Expires 10 June 2027                 [Page 32]
+
+Internet-Draft                   ECONFRI                   December 2026
+
+
    A receiver that cannot meet a stage's measures stays in the earlier
    stage.  Evidence of forged requests or captured signatures in use
    returns direct payment to stage 0 for every receiver that observes
@@ -1786,13 +1811,6 @@ Internet-Draft                   ECONFRI                   December 2026
    Description  Economic Friction
 
    Reference  [this document]
-
-
-
-Bryar                     Expires 10 June 2027                 [Page 32]
-
-Internet-Draft                   ECONFRI                   December 2026
-
 
    Parameters  threshold, floor (both optional)
 
@@ -1824,6 +1842,14 @@ Internet-Draft                   ECONFRI                   December 2026
    This document requests the following entries in the "Underscored and
    Globally Scoped DNS Node Names" registry [RFC8552]:
 
+
+
+
+Bryar                     Expires 10 June 2027                 [Page 33]
+
+Internet-Draft                   ECONFRI                   December 2026
+
+
    RR Type _NODE NAME Reference TXT _econfri [this document],
    Section 6.2.1 TXT _econfri-pay [this document], Section 6.4
 
@@ -1838,17 +1864,6 @@ Internet-Draft                   ECONFRI                   December 2026
    [EIP3009]  Ethereum Improvement Proposals, "EIP-3009: Transfer With
               Authorization", n.d.,
               <https://eips.ethereum.org/EIPS/eip-3009>.
-
-
-
-
-
-
-
-Bryar                     Expires 10 June 2027                 [Page 33]
-
-Internet-Draft                   ECONFRI                   December 2026
-
 
    [RFC2119]  Bradner, S., "Key words for use in RFCs to Indicate
               Requirement Levels", BCP 14, RFC 2119,
@@ -1882,6 +1897,15 @@ Internet-Draft                   ECONFRI                   December 2026
               DOI 10.17487/RFC7208, April 2014,
               <https://www.rfc-editor.org/rfc/rfc7208>.
 
+
+
+
+
+Bryar                     Expires 10 June 2027                 [Page 34]
+
+Internet-Draft                   ECONFRI                   December 2026
+
+
    [RFC7489]  Kucherawy, M., Ed. and E. Zwicky, Ed., "Domain-based
               Message Authentication, Reporting, and Conformance
               (DMARC)", RFC 7489, DOI 10.17487/RFC7489, March 2015,
@@ -1895,16 +1919,6 @@ Internet-Draft                   ECONFRI                   December 2026
               Signature Algorithm (EdDSA)", RFC 8032,
               DOI 10.17487/RFC8032, January 2017,
               <https://www.rfc-editor.org/rfc/rfc8032>.
-
-
-
-
-
-
-Bryar                     Expires 10 June 2027                 [Page 34]
-
-Internet-Draft                   ECONFRI                   December 2026
-
 
    [RFC8037]  Liusvaara, I., "CFRG Elliptic Curve Diffie-Hellman (ECDH)
               and Signatures in JSON Object Signing and Encryption
@@ -1939,6 +1953,15 @@ Internet-Draft                   ECONFRI                   December 2026
               Combatting Junk Mail", CRYPTO '92, Lecture Notes in
               Computer Science vol. 740, pp. 139-147, 1992.
 
+
+
+
+
+Bryar                     Expires 10 June 2027                 [Page 35]
+
+Internet-Draft                   ECONFRI                   December 2026
+
+
    [GOODMAIL] DMNews, "Goodmail Systems to Shut Down This Month",
               February 2011.
 
@@ -1952,15 +1975,6 @@ Internet-Draft                   ECONFRI                   December 2026
               An Empirical Analysis of Spam Marketing Conversion",
               Proceedings of the 15th ACM Conference on Computer and
               Communications Security (CCS) , 2008.
-
-
-
-
-
-Bryar                     Expires 10 June 2027                 [Page 35]
-
-Internet-Draft                   ECONFRI                   December 2026
-
 
    [RAO2012]  Rao, J. M. and D. H. Reiley, "The Economics of Spam",
               Journal of Economic Perspectives Vol. 26, No. 3, pp.
@@ -1994,20 +2008,6 @@ Internet-Draft                   ECONFRI                   December 2026
               RFC 7942, DOI 10.17487/RFC7942, July 2016,
               <https://www.rfc-editor.org/rfc/rfc7942>.
 
-   [RFC8617]  Andersen, K., Long, B., Ed., Blank, S., Ed., and M.
-              Kucherawy, Ed., "The Authenticated Received Chain (ARC)
-              Protocol", RFC 8617, DOI 10.17487/RFC8617, July 2019,
-              <https://www.rfc-editor.org/rfc/rfc8617>.
-
-Appendix A.  Example Sessions
-
-A.1.  Unknown Sender (Accepted)
-
-
-
-
-
-
 
 
 
@@ -2017,6 +2017,15 @@ Bryar                     Expires 10 June 2027                 [Page 36]
 
 Internet-Draft                   ECONFRI                   December 2026
 
+
+   [RFC8617]  Andersen, K., Long, B., Ed., Blank, S., Ed., and M.
+              Kucherawy, Ed., "The Authenticated Received Chain (ARC)
+              Protocol", RFC 8617, DOI 10.17487/RFC8617, July 2019,
+              <https://www.rfc-editor.org/rfc/rfc8617>.
+
+Appendix A.  Example Sessions
+
+A.1.  Unknown Sender (Accepted)
 
    S: 220 mx.example.com ESMTP cloud-smtp
    C: EHLO mail.sender.example
@@ -2057,15 +2066,6 @@ A.2.  Low-Reputation Sender (Challenged, Temporary Profile)
 
    [The sending service, or a person from the bounce, pays
     $0.000631 (score 40); the token is marked as paid]
-
-
-
-
-
-
-
-
-
 
 
 
