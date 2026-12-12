@@ -456,7 +456,15 @@ async fn analyse(
             from_address,
             reply_to,
             unknown_sender: rep.sender.is_none() && rep.composite.is_none(),
-            dmarc: a.auth.as_ref().and_then(|x| x.dmarc.as_deref()),
+            // With more than one From, DMARC judged an address other than the one shown,
+            // so its pass doesn't vouch for what the reader sees.
+            dmarc: a.auth.as_ref().and_then(|x| x.dmarc.as_deref()).map(|d| {
+                if single_from || d != "pass" {
+                    d
+                } else {
+                    "none"
+                }
+            }),
             dmarc_policy: a.auth.as_ref().and_then(|x| x.dmarc_policy.as_deref()),
             links: &links,
             attachment_names: &attachment_names,
