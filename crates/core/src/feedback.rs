@@ -95,7 +95,7 @@ impl Event {
         source: &str,
         at: u64,
     ) -> Self {
-        let correspondent = correspondent.trim().to_ascii_lowercase();
+        let correspondent = base_address(correspondent);
         Self {
             v: 1,
             message_id: message_id.to_string(),

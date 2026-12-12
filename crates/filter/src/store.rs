@@ -479,7 +479,11 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
             "INSERT INTO correspondents (recipient, correspondent, last_at) VALUES (?1, ?2, ?3) \
              ON CONFLICT (recipient, correspondent) DO UPDATE SET \
              last_at = max(last_at, excluded.last_at)",
-            &[s(&base_address(&ev.recipient)), s(&ev.sender), n(at)],
+            &[
+                s(&base_address(&ev.recipient)),
+                s(&base_address(&ev.sender)),
+                n(at),
+            ],
         )
     });
     if !r[5].results::<serde_json::Value>()?.is_empty() {

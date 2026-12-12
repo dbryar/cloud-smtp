@@ -571,7 +571,7 @@ fn exemption_addresses(
     envelope_from: &str,
 ) -> Vec<String> {
     let mut addrs = Vec::new();
-    let header_from = header_from.to_ascii_lowercase();
+    let header_from = edge_mail_core::feedback::base_address(header_from);
     let judged = dmarc_from.is_some_and(|d| {
         header_from
             .rsplit_once('@')
@@ -581,7 +581,7 @@ fn exemption_addresses(
         addrs.push(header_from);
     }
     if return_path_signed {
-        let env = envelope_from.to_ascii_lowercase();
+        let env = edge_mail_core::feedback::base_address(envelope_from);
         if !addrs.contains(&env) {
             addrs.push(env);
         }
@@ -737,6 +737,17 @@ mod tests {
         assert_eq!(
             exemption_addresses(true, Some("x.example"), "a@x.example", true, "a@x.example"),
             vec!["a@x.example"]
+        );
+        // The other party's plus tag is dropped, as on the pairs we record.
+        assert_eq!(
+            exemption_addresses(
+                true,
+                Some("x.example"),
+                "Ann+List@X.example",
+                false,
+                "b@y.example"
+            ),
+            vec!["ann@x.example"]
         );
     }
 }
