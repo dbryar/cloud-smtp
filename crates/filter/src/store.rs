@@ -493,6 +493,9 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
 
     let mut writes = Vec::new();
     let (sender_score, sender_delta) = step(first_score(&r[0])?);
+    // The row's `score_delta` is what the tenant gain cap sums per sender domain, so it
+    // records the domain's change when there is a domain, else the sender's.
+    let mut ledger_delta = sender_delta;
     let bad = |d: f64| n(f64::from(u8::from(d < 0.0)));
     writes.push(stmt(
         &db,
@@ -513,6 +516,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
     )?);
     if let Some(d) = ev.sender_domain.as_deref() {
         let (score, delta) = step(first_score(&r[1])?);
+        ledger_delta = delta;
         writes.push(stmt(
             &db,
             "INSERT INTO domain_scores (domain, score, first_seen, last_seen, message_count, \
@@ -552,7 +556,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
             &[s(mta), s(dom), n(score), n(at), msg, bad(delta)],
         )?);
     }
-    writes.push(event_row(&db, ev, &outcome, sender_delta, at)?);
+    writes.push(event_row(&db, ev, &outcome, ledger_delta, at)?);
     if let Some(p) = pair {
         writes.push(p?);
     }
@@ -562,7 +566,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
 
 /// The `feedback_events` row that makes an event idempotent.
 /// Forgets a recipient the store has erased or reassigned: its correspondent pairs (either
-/// side) and its feedback rows, and records a watermark so late events from before `at`
+/// side), and the address on its feedback rows, and records a watermark so late events from before `at`
 /// are ignored. Scores are kept; they belong to senders, not to the recipient. Idempotent.
 async fn forget(db: &D1Database, recipient: &str, at: f64) -> Result<()> {
     db.batch(vec![
@@ -577,9 +581,11 @@ async fn forget(db: &D1Database, recipient: &str, at: f64) -> Result<()> {
             "DELETE FROM correspondents WHERE recipient = ?1 OR correspondent = ?1",
             &[s(recipient)],
         )?,
+        // The rows stay, without the address, so the tenant gain-cap ledger and complaint
+        // history still count; the watermark stops replays of the old events.
         stmt(
             db,
-            "DELETE FROM feedback_events WHERE recipient = ?1",
+            "UPDATE feedback_events SET recipient = 'forgotten:' || id WHERE recipient = ?1",
             &[s(recipient)],
         )?,
     ])
