@@ -177,14 +177,6 @@ fn resolve(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn tagged_pattern_escapes_like_wildcards() {
-        assert_eq!(
-            super::tagged_pattern("dan@example.org"),
-            "dan+%@example.org"
-        );
-        assert_eq!(super::tagged_pattern("a_b@x%y.org"), "a\\_b+%@x\\%y.org");
-    }
 
     use super::*;
 
@@ -449,7 +441,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
         &db,
         "SELECT 1 AS hit FROM feedback_events WHERE sender_address = ?1 AND recipient = ?2 \
          AND outcome_type IN ('user_spam', 'user_blocked') LIMIT 1",
-        &[s(&ev.sender), s(&ev.recipient)],
+        &[s(&ev.sender), s(&base_address(&ev.recipient))],
     )?);
     reads.push(stmt(
         &db,
@@ -457,7 +449,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
          AND sender_address = ?3 AND outcome_type = ?4",
         &[
             s(&ev.message_id),
-            s(&ev.recipient),
+            s(&base_address(&ev.recipient)),
             s(&ev.sender),
             s(&outcome),
         ],
@@ -612,7 +604,8 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
 
 /// The `feedback_events` row that makes an event idempotent.
 /// Forgets a recipient the store has erased or reassigned: its correspondent pairs (either
-/// side), and the address on its feedback rows, all as of `at`: anything newer belongs to
+/// side), and the address on its feedback rows (stored as the base address, so plus-tagged
+/// forms are covered), all as of `at`: anything newer belongs to
 /// the address's next holder and stays, so a late `forgotten` can't wipe it. Also records
 /// a watermark so late events from before `at`
 /// are ignored. Scores are kept; they belong to senders, not to the recipient. Idempotent.
@@ -635,25 +628,12 @@ async fn forget(db: &D1Database, recipient: &str, at: f64) -> Result<()> {
         stmt(
             db,
             "UPDATE feedback_events SET recipient = 'forgotten:' || id \
-             WHERE (recipient = ?1 OR recipient LIKE ?3 ESCAPE '\\') AND created_at <= ?2",
-            &[s(recipient), n(at), s(&tagged_pattern(recipient))],
+             WHERE recipient = ?1 AND created_at <= ?2",
+            &[s(recipient), n(at)],
         )?,
     ])
     .await?;
     Ok(())
-}
-
-/// A LIKE pattern matching every plus-tagged form of `base` (`dan+%@example.org`).
-fn tagged_pattern(base: &str) -> String {
-    let esc = |x: &str| {
-        x.replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    };
-    match base.rsplit_once('@') {
-        Some((local, domain)) => format!("{}+%@{}", esc(local), esc(domain)),
-        None => esc(base),
-    }
 }
 
 /// Feedback rows are kept 35 days and complaints a year (R6-01, which keeps complaints in
@@ -711,7 +691,7 @@ fn event_row(
             s(outcome),
             s(&ev.sender),
             s(ev.sender_domain.as_deref().unwrap_or_default()),
-            s(&ev.recipient),
+            s(&base_address(&ev.recipient)),
             n(delta),
             s(&ev.source),
             ev.tenant.as_deref().map_or(JsValue::NULL, s),
