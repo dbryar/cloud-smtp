@@ -61,6 +61,12 @@ pub fn message_id(parsed: Option<&Message<'_>>, raw: &[u8]) -> String {
 /// The trusted authentication results: Cloudflare's own `Authentication-Results`, which
 /// must be the topmost one.
 pub fn trusted_auth(parsed: Option<&Message<'_>>) -> Option<AuthResults> {
+    trusted_auth_from(parsed, &[auth::CLOUDFLARE_AUTHSERV_ID])
+}
+
+/// [`trusted_auth`] trusting the authserv-ids in `trusted`: a mail store passes Cloudflare's
+/// and its own, for mail it delivered between its own accounts.
+pub fn trusted_auth_from(parsed: Option<&Message<'_>>, trusted: &[&str]) -> Option<AuthResults> {
     let values: Vec<String> = parsed
         .map(|m| {
             m.headers()
@@ -69,7 +75,7 @@ pub fn trusted_auth(parsed: Option<&Message<'_>>) -> Option<AuthResults> {
                 .collect()
         })
         .unwrap_or_default();
-    auth::parse_trusted(&values)
+    auth::parse_trusted_from(&values, trusted)
 }
 
 #[cfg(test)]

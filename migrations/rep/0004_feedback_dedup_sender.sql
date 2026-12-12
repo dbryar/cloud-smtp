@@ -34,3 +34,11 @@ CREATE INDEX feedback_events_tenant_idx ON feedback_events (tenant, sender_domai
 -- Prune and forget by recipient, correspondent and age.
 CREATE INDEX correspondents_correspondent_idx ON correspondents (correspondent);
 CREATE INDEX correspondents_last_idx ON correspondents (last_at);
+
+-- A recipient the store has erased or given to someone else, and when (the `forgotten`
+-- event's time). Events about it from before then are ignored, so a late retry can't give
+-- the address's next holder the previous holder's correspondents. One row per address.
+CREATE TABLE forgotten_recipients (
+    recipient TEXT PRIMARY KEY,
+    at        INTEGER NOT NULL
+);

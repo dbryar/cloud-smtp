@@ -384,7 +384,18 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
     let at = ev.at as f64;
 
     if ev.outcome == edge_mail_core::reputation::Outcome::Forgotten {
-        return forget(&db, &ev.recipient).await;
+        return forget(&db, &ev.recipient, at).await;
+    }
+    // An event about a recipient that was forgotten at or after the event's time belongs
+    // to the address's previous holder: it arrived late (a retry or a redrive) and is
+    // ignored, so the next holder never inherits the old holder's correspondents.
+    let watermark = db
+        .prepare("SELECT at FROM forgotten_recipients WHERE recipient = ?1")
+        .bind(&[s(&ev.recipient)])?
+        .first::<f64>(Some("at"))
+        .await?;
+    if watermark.is_some_and(|w| at <= w) {
+        return Ok(());
     }
 
     let mut reads = score_reads(&db, &ev_keys(ev))?;
@@ -422,7 +433,21 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
         _ => false,
     };
     let r = db.batch(reads).await?;
+    // A correspondence pair is refreshed even when the event row exists, so a repeated
+    // report with a later `at` (an import seed, say) moves `last_at` forward.
+    let pair = ev.outcome.establishes_correspondence().then(|| {
+        stmt(
+            &db,
+            "INSERT INTO correspondents (recipient, correspondent, last_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (recipient, correspondent) DO UPDATE SET \
+             last_at = max(last_at, excluded.last_at)",
+            &[s(&ev.recipient), s(&ev.sender), n(at)],
+        )
+    });
     if !r[5].results::<serde_json::Value>()?.is_empty() {
+        if let Some(p) = pair {
+            p?.run().await?;
+        }
         return Ok(()); // already applied
     }
     let repeat = ev.outcome.is_complaint() && !r[4].results::<serde_json::Value>()?.is_empty();
@@ -447,14 +472,6 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
             cfg,
         )
     };
-    // A report that establishes a correspondence records the pair, whatever else it does.
-    let pair = ev.outcome.establishes_correspondence().then(|| {
-        stmt(
-            &db,
-            "INSERT INTO correspondents (recipient, correspondent, last_at) VALUES (?1, ?2, ?3)              ON CONFLICT (recipient, correspondent) DO UPDATE SET              last_at = max(last_at, excluded.last_at)",
-            &[s(&ev.recipient), s(&ev.sender), n(at)],
-        )
-    });
     // `contacted` never moves a score, and nor does a store's report about mail from its
     // own domain: only the event row (for idempotency) and the pair are written.
     if !ev.outcome.moves_score() || ev.is_own_domain() {
@@ -545,10 +562,16 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
 
 /// The `feedback_events` row that makes an event idempotent.
 /// Forgets a recipient the store has erased or reassigned: its correspondent pairs (either
-/// side) and its feedback rows. Scores are kept; they belong to senders, not to the
-/// recipient. Idempotent.
-async fn forget(db: &D1Database, recipient: &str) -> Result<()> {
+/// side) and its feedback rows, and records a watermark so late events from before `at`
+/// are ignored. Scores are kept; they belong to senders, not to the recipient. Idempotent.
+async fn forget(db: &D1Database, recipient: &str, at: f64) -> Result<()> {
     db.batch(vec![
+        stmt(
+            db,
+            "INSERT INTO forgotten_recipients (recipient, at) VALUES (?1, ?2) \
+             ON CONFLICT (recipient) DO UPDATE SET at = max(at, excluded.at)",
+            &[s(recipient), n(at)],
+        )?,
         stmt(
             db,
             "DELETE FROM correspondents WHERE recipient = ?1 OR correspondent = ?1",

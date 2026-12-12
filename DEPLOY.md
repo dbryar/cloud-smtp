@@ -39,6 +39,7 @@ You need a Cloudflare account with the mail domains on Cloudflare DNS, [bun](htt
    bunx wrangler queues create edge-mail-deliver
    bunx wrangler queues create edge-mail-feedback
    bunx wrangler queues create edge-mail-feedback-dlq
+   bunx wrangler queues create edge-mail-feedback-dead --message-retention-period-secs 1209600
    bunx wrangler queues create edge-mail-release
    ```
 2. **Set lifecycle rules** on the bucket: held mail expires after 7 days at most, release markers after 30:
@@ -58,7 +59,7 @@ You need a Cloudflare account with the mail domains on Cloudflare DNS, [bun](htt
    for f in ../../migrations/rep/*.sql; do bunx wrangler d1 execute edge-mail-rep --remote --file "$f"; done
    for f in ../../migrations/dir/*.sql; do bunx wrangler d1 execute edge-mail-dir --remote --file "$f"; done
    ```
-   On a database that already exists, run only the files added since it was last migrated (for v0.3.0, `migrations/rep/0004_feedback_dedup_sender.sql`).
+   That loop is for **new databases only**. On a database that already exists, run only the files added since it was last migrated (for v0.3.0, `migrations/rep/0004_feedback_dedup_sender.sql`). Re-running older files is not safe: `rep/0002` drops and recreates `payment_receipts`.
 6. **Set the secrets:** `bunx wrangler secret put SPAMHAUS_DQS_KEY` in `crates/filter`, if you use Spamhaus DQS.
 7. **Deploy pay first** (it defines the `Token` Durable Object the filter binds), then the filter:
    ```sh

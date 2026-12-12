@@ -87,7 +87,7 @@ async fn stage(
     facts: Facts<'_>,
 ) -> Result<String> {
     let now = Date::now().as_millis();
-    let key = stage_key(now, facts.verdict["token"].as_str(), raw);
+    let key = stage_key(now, facts.verdict["token"].as_str(), facts.rcpt, raw);
     env.bucket("MESSAGES")?
         .put(&key, raw.to_vec())
         .execute()
@@ -110,13 +110,19 @@ async fn stage(
     Ok(format!("staged {key}"))
 }
 
-/// The staged copy's key: the time, the token prefix, and a hash of the message itself.
-/// The token is the same for every message from one sender to one recipient, so without
-/// the hash two messages in the same millisecond would overwrite each other.
-fn stage_key(now_ms: u64, token: Option<&str>, raw: &[u8]) -> String {
+/// The staged copy's key: the time, the token prefix, and a hash of the recipient and the
+/// message. The token is the same for every message from one sender to one recipient, and
+/// is absent when there is no challenge, so without the hash two messages in the same
+/// millisecond would overwrite each other. The recipient is hashed in because one message
+/// to two of our recipients is two Deliveries, each owning its staged copy.
+fn stage_key(now_ms: u64, token: Option<&str>, rcpt: &str, raw: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let t = token.map_or("x", |t| &t[..t.len().min(16)]);
-    let h = hex::encode(&Sha256::digest(raw)[..8]);
+    let mut d = Sha256::new();
+    d.update(rcpt.as_bytes());
+    d.update([0u8]);
+    d.update(raw);
+    let h = hex::encode(&d.finalize()[..8]);
     format!("stage/{now_ms}-{t}-{h}.eml")
 }
 
@@ -126,8 +132,8 @@ mod tests {
 
     #[test]
     fn stage_keys_differ_for_different_messages_in_the_same_millisecond() {
-        let a = stage_key(1, Some("abcdef0123456789zz"), b"one");
-        let b = stage_key(1, Some("abcdef0123456789zz"), b"two");
+        let a = stage_key(1, Some("abcdef0123456789zz"), "a@x.org", b"one");
+        let b = stage_key(1, Some("abcdef0123456789zz"), "a@x.org", b"two");
         assert_ne!(a, b);
         assert!(
             a.starts_with("stage/1-abcdef0123456789-") && a.ends_with(".eml"),
@@ -135,9 +141,16 @@ mod tests {
         );
         assert_eq!(
             a,
-            stage_key(1, Some("abcdef0123456789zz"), b"one"),
+            stage_key(1, Some("abcdef0123456789zz"), "a@x.org", b"one"),
             "same message, same key"
         );
+    }
+
+    #[test]
+    fn one_message_to_two_recipients_gets_two_stage_keys() {
+        let a = stage_key(1, None, "a@x.org", b"one");
+        let b = stage_key(1, None, "b@x.org", b"one");
+        assert_ne!(a, b);
     }
 
     fn domain(mode: &str, target: &str) -> Domain {
