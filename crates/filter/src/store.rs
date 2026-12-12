@@ -381,7 +381,10 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let at = ev.at as f64;
+    // An event's time is never later than now: a future date (an import seed's forged
+    // Date, say) would otherwise outlive pruning and beat the `forgotten` watermark.
+    let now = (worker::Date::now().as_millis() / 1000) as f64;
+    let at = (ev.at as f64).min(now);
 
     if ev.outcome == edge_mail_core::reputation::Outcome::Forgotten {
         return forget(&db, &ev.recipient, at).await;
