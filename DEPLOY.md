@@ -38,7 +38,7 @@ You need a Cloudflare account with the mail domains on Cloudflare DNS, [bun](htt
    bunx wrangler r2 bucket create edge-mail-messages
    bunx wrangler queues create edge-mail-deliver
    bunx wrangler queues create edge-mail-feedback
-   bunx wrangler queues create edge-mail-feedback-dlq
+   bunx wrangler queues create edge-mail-feedback-dlq --message-retention-period-secs 1209600
    bunx wrangler queues create edge-mail-feedback-dead --message-retention-period-secs 1209600
    bunx wrangler queues create edge-mail-release
    ```
@@ -100,10 +100,10 @@ Everything deployment-specific lives in your `.env` (and your fork's secrets), s
 
 In this order, so the consumer can read everything before anything new is sent:
 
-1. **Queue:** `bunx wrangler queues create edge-mail-feedback-dead --message-retention-period-secs 1209600`.
+1. **Queues:** `bunx wrangler queues create edge-mail-feedback-dead --message-retention-period-secs 1209600`, and give the existing DLQ the same retention: `bunx wrangler queues update edge-mail-feedback-dlq --message-retention-period-secs 1209600`.
 2. **Migration:** `bunx wrangler d1 execute edge-mail-rep --remote --file ../../migrations/rep/0004_feedback_dedup_sender.sql` (from `crates/filter`). It rebuilds `feedback_events`; run it in a quiet moment, since the feedback consumer may be writing to the old table while it runs, and re-send anything that lands in the DLQ meanwhile.
 3. **Render and deploy:** `bun scripts/render-wrangler.ts`, then pay, then the filter (the filter's config now has the DLQ consumer and `retry_delay`).
 4. **Only then** may a mail store send `forgotten` and `answered` events (cloud-mail gates new outcomes behind a runtime flag).
 
-To roll back to v0.2.0, the mail store first stops sending `forgotten` and `answered`: v0.2.0 can't decode them, so those events would go to the DLQ and then the dead queue. The thread-reply exemption also goes with the rollback. Wait for `edge-mail-feedback` to empty after the store stops sending them, then deploy v0.2.0; when the flags come back on after a re-upgrade, the store re-sends any `forgotten` it held back.
+To roll back to v0.2.0, the mail store first stops sending `forgotten` and `answered`: v0.2.0 can't decode them, so those events would go to the DLQ and then the dead queue. The thread-reply exemption also goes with the rollback. After the store turns the flags off, wait out its flag cache (a few minutes), then wait for both `edge-mail-feedback` and `edge-mail-feedback-dlq` to empty (v0.2.0 has no consumer for the DLQ), then deploy v0.2.0; when the flags come back on after a re-upgrade, the store re-sends any `forgotten` it held back.
 
