@@ -24,6 +24,9 @@ use worker::{Date, Env, ForwardableEmailMessage, Result};
 /// How long a correspondence lasts after the recipient last wrote to or replied to the
 /// sender: 18 months (the draft recommends at least 12).
 pub(crate) const CORRESPONDENCE_SECS: u64 = 548 * 86_400;
+/// How long a reply to a message we sent that sender is let through, whatever the
+/// correspondence: the feedback rows that record our sends are kept this long.
+const REPLY_WINDOW_SECS: u64 = 35 * 86_400;
 
 /// The one reject text, for unknown recipients, rule blocks and low scores alike, so a
 /// reject reveals neither which mailboxes exist nor how a sender scored.
@@ -510,14 +513,28 @@ async fn analyse(
         }
         if !addrs.is_empty() {
             let since = now_secs().saturating_sub(CORRESPONDENCE_SECS);
-            match store::correspondent(env, to, &addrs, since).await {
-                Ok(true) => {
-                    a.correspondent = true;
-                    a.verdict = verdict::exempt_correspondent(a.verdict.clone(), true);
-                }
-                Ok(false) => {}
+            let mut exempt = match store::correspondent(env, to, &addrs, since).await {
+                Ok(hit) => hit,
                 // A failed lookup leaves the challenge: the sender can still pay.
-                Err(e) => worker::console_error!("correspondent lookup failed: {e}"),
+                Err(e) => {
+                    worker::console_error!("correspondent lookup failed: {e}");
+                    false
+                }
+            };
+            // A reply in a thread we started is never charged, correspondence or not.
+            if !exempt {
+                let ids = handoff::reply_ids(parsed.as_ref());
+                let since = now_secs().saturating_sub(REPLY_WINDOW_SECS);
+                exempt = store::replies_to_ours(env, to, &addrs, &ids, since)
+                    .await
+                    .unwrap_or_else(|e| {
+                        worker::console_error!("reply lookup failed: {e}");
+                        false
+                    });
+            }
+            if exempt {
+                a.correspondent = true;
+                a.verdict = verdict::exempt_correspondent(a.verdict.clone(), true);
             }
         }
     }

@@ -368,6 +368,45 @@ pub async fn correspondent(env: &Env, rcpt: &str, senders: &[String], since: u64
     Ok(false)
 }
 
+/// Whether a message from one of `senders` to `rcpt` replies to one of `reply_ids`, a
+/// message our user sent that sender (`contacted` or `answered`) since `since`. A reply in
+/// a thread we started is never challenged (draft section 4.6), even without an
+/// established correspondence. Feedback rows are kept 35 days, which bounds the window.
+pub async fn replies_to_ours(
+    env: &Env,
+    rcpt: &str,
+    senders: &[String],
+    reply_ids: &[String],
+    since: u64,
+) -> Result<bool> {
+    if reply_ids.is_empty() {
+        return Ok(false);
+    }
+    let db = env.d1("REP_DB")?;
+    let ids = serde_json::to_string(reply_ids)?;
+    for sender in senders {
+        let hit = stmt(
+            &db,
+            "SELECT 1 AS hit FROM feedback_events, json_each(?3) AS j \
+             WHERE feedback_events.message_id = j.value AND recipient = ?1 \
+             AND sender_address = ?2 AND outcome_type IN ('contacted', 'answered') \
+             AND created_at >= ?4 LIMIT 1",
+            &[
+                s(&rcpt.trim().to_ascii_lowercase()),
+                s(sender),
+                s(&ids),
+                n(since as f64),
+            ],
+        )?
+        .first::<serde_json::Value>(None)
+        .await?;
+        if hit.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Applies one feedback event to every identity it names. Idempotent: an event already
 /// recorded (same message, recipient, sender and outcome) changes nothing. The sender is
 /// part of the key because one sent message yields a `contacted` event per external

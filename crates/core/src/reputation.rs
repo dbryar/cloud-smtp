@@ -35,6 +35,11 @@ pub enum Outcome {
     /// external address). Records an established correspondence (draft section 4.6) and
     /// never moves a score, so it can't be used to launder a sender.
     Contacted,
+    /// Our user (usually an agent, automatically) answered the sender's message. Unlike
+    /// `contacted` it establishes no correspondence: it only lets the sender reply in that
+    /// thread unchallenged for a while (draft section 4.6: a reply is never charged).
+    /// Never moves a score.
+    Answered,
     /// The store has erased the recipient, or given the address to someone else. Deletes
     /// the recipient's correspondent pairs and feedback rows, and never moves a score.
     Forgotten,
@@ -54,7 +59,7 @@ impl Outcome {
 
     /// Whether the outcome can change a score at all. `contacted` and `forgotten` never do.
     pub fn moves_score(self) -> bool {
-        !matches!(self, Self::Contacted | Self::Forgotten)
+        !matches!(self, Self::Contacted | Self::Answered | Self::Forgotten)
     }
 }
 
@@ -125,7 +130,7 @@ pub fn delta(current: f64, outcome: Outcome, repeat_complaint: bool, cfg: &Dynam
         Outcome::Filtered => cfg.base_filtered,
         Outcome::UserSpam => cfg.base_user_spam,
         Outcome::UserBlocked => cfg.base_user_blocked,
-        Outcome::Contacted | Outcome::Forgotten => return 0.0,
+        Outcome::Contacted | Outcome::Answered | Outcome::Forgotten => return 0.0,
     };
     if outcome.is_complaint() && repeat_complaint {
         return 0.0;

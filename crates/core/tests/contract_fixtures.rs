@@ -33,4 +33,5 @@ fn events_from_every_release_decode() {
     }
     let evs: Vec<Event> = serde_json::from_str(&fixture("event-v1-0.3.0.json")).unwrap();
     assert_eq!(evs[0].outcome, Outcome::Forgotten);
+    assert_eq!(evs[1].outcome, Outcome::Answered);
 }

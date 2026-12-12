@@ -111,6 +111,22 @@ impl Event {
         }
     }
 
+    /// The store's report that `recipient` answered `correspondent` in `message_id`
+    /// automatically (an agent's answer to their mail). The correspondent may reply in that
+    /// thread unchallenged, but no correspondence is established.
+    pub fn answered(
+        message_id: &str,
+        recipient: &str,
+        correspondent: &str,
+        source: &str,
+        at: u64,
+    ) -> Self {
+        Self {
+            outcome: Outcome::Answered,
+            ..Self::contacted(message_id, recipient, correspondent, source, at)
+        }
+    }
+
     /// The store's report that `recipient` was erased or given to someone else: cloud-smtp
     /// forgets the recipient's correspondents and feedback. `message_id` is a stand-in,
     /// `forget:<recipient>`, and `sender` is empty.
@@ -288,6 +304,25 @@ mod tests {
             &cfg,
         );
         assert_eq!(d, -25.0);
+    }
+
+    #[test]
+    fn answered_lets_a_thread_reply_through_without_a_correspondence() {
+        let e = Event::answered(
+            "<ans@example.org>",
+            "Bot@Example.org",
+            "Ann@Example.net",
+            source::AGENT,
+            9,
+        );
+        assert_eq!(e.outcome, Outcome::Answered);
+        assert_eq!(
+            (e.recipient.as_str(), e.sender.as_str()),
+            ("bot@example.org", "ann@example.net")
+        );
+        assert!(!e.outcome.establishes_correspondence());
+        assert!(!e.outcome.moves_score());
+        assert_eq!(serde_json::to_value(&e).unwrap()["outcome"], "answered");
     }
 
     #[test]
