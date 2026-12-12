@@ -504,13 +504,12 @@ async fn analyse(
     // Only a challenge can be lifted, and only for an authenticated sender: DMARC for the
     // From address, or the envelope sender's own DKIM signature. The lookup runs only then.
     if matches!(a.verdict, Verdict::Challenge { .. }) {
-        let mut addrs = Vec::new();
-        if a.dmarc_pass {
-            addrs.push(from_address.to_ascii_lowercase());
-        }
-        if a.identity.domain_signed {
-            addrs.push(from.to_ascii_lowercase());
-        }
+        let addrs = exemption_addresses(
+            a.dmarc_pass,
+            from_address,
+            a.identity.return_path_signed,
+            from,
+        );
         if !addrs.is_empty() {
             let since = now_secs().saturating_sub(CORRESPONDENCE_SECS);
             let mut exempt = match store::correspondent(env, to, &addrs, since).await {
@@ -542,6 +541,29 @@ async fn analyse(
     a.phishing = findings;
     a.score = Some(score);
     Ok(a)
+}
+
+/// The sender addresses a challenge may be lifted for (established correspondence, or a
+/// reply in a thread we started): the header From when DMARC passed for it, and the
+/// envelope sender only when DKIM passed for the envelope sender's own domain. DKIM for
+/// the header From's domain says nothing about the envelope, so it never vouches for it.
+fn exemption_addresses(
+    dmarc_pass: bool,
+    header_from: &str,
+    return_path_signed: bool,
+    envelope_from: &str,
+) -> Vec<String> {
+    let mut addrs = Vec::new();
+    if dmarc_pass {
+        addrs.push(header_from.to_ascii_lowercase());
+    }
+    if return_path_signed {
+        let env = envelope_from.to_ascii_lowercase();
+        if !addrs.contains(&env) {
+            addrs.push(env);
+        }
+    }
+    addrs
 }
 
 /// Whether a rate limiter refuses `key`. A missing key or a limiter error lets mail
@@ -655,4 +677,25 @@ fn policy_max(env: &Env) -> Option<MicroUsd> {
     env.var("POLICY_MAX_USD")
         .ok()
         .and_then(|v| edge_mail_core::payreq::parse_musd(&v.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn exemption_never_vouches_for_an_unsigned_envelope() {
+        use super::exemption_addresses;
+        assert_eq!(
+            exemption_addresses(true, "Me@Attacker.example", false, "friend@victim.example"),
+            vec!["me@attacker.example"]
+        );
+        assert!(exemption_addresses(false, "x@a.example", false, "y@b.example").is_empty());
+        assert_eq!(
+            exemption_addresses(false, "x@a.example", true, "Bounce@B.example"),
+            vec!["bounce@b.example"]
+        );
+        assert_eq!(
+            exemption_addresses(true, "a@x.example", true, "a@x.example"),
+            vec!["a@x.example"]
+        );
+    }
 }
