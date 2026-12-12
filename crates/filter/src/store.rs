@@ -81,6 +81,11 @@ pub async fn directory(env: &Env, rcpt: &str) -> Result<Directory> {
                 "SELECT owner, pattern, kind FROM sender_lists WHERE owner IN (?1, '*')",
                 &[s(rcpt)],
             )?,
+            stmt(
+                &db,
+                "SELECT 1 AS hit FROM retired WHERE domain = ?1 AND local_part = ?2",
+                &[s(domain), s(base)],
+            )?,
         ])
         .await?;
     #[derive(Deserialize)]
@@ -115,7 +120,14 @@ pub async fn directory(env: &Env, rcpt: &str) -> Result<Directory> {
             block: l.kind == "block",
         })
         .collect();
-    let r = resolve(domain_row.as_ref(), rcpt, address, &aliases);
+    let retired = !r[4].results::<Hit>()?.is_empty();
+    let r = resolve(
+        domain_row.as_ref(),
+        rcpt,
+        address && !retired,
+        retired,
+        &aliases,
+    );
     Ok(Directory {
         domain: domain_row,
         known: r.known,
@@ -137,11 +149,13 @@ struct Resolved {
 /// `*` naming a collector, as in Modoboa, so in API mode mail only reaches the store for
 /// an address nobody has when a collector is configured. The older `catch_all` flag
 /// (every local part exists, delivered through the forward template) applies to forward
-/// mode only.
+/// mode only. A retired local part is unknown whatever else matches, so its mail is
+/// refused rather than falling through to the catch-all.
 fn resolve(
     domain: Option<&Domain>,
     rcpt: &str,
     address: bool,
+    retired: bool,
     aliases: &[(String, String)],
 ) -> Resolved {
     let alias = |exact: bool| {
@@ -163,6 +177,9 @@ fn resolve(
     let Some(d) = domain else {
         return as_is(false);
     };
+    if retired {
+        return as_is(false);
+    }
     if let Some(t) = alias(true) {
         return to_alias(t);
     }
@@ -201,18 +218,18 @@ mod tests {
             al("*", "collector@example.org"),
             al("sales", "dan@example.org"),
         ];
-        let r = resolve(Some(&d), "sales@example.org", false, &both);
+        let r = resolve(Some(&d), "sales@example.org", false, false, &both);
         assert_eq!((r.known, r.resolved.as_str()), (true, "dan@example.org"));
 
         let star = [al("*", "collector@example.org")];
-        let r = resolve(Some(&d), "dan+x@example.org", true, &star);
+        let r = resolve(Some(&d), "dan+x@example.org", true, false, &star);
         assert_eq!(
             (r.known, r.via_alias, r.resolved.as_str()),
             (true, false, "dan+x@example.org"),
             "a real mailbox never goes to the collector"
         );
 
-        let r = resolve(Some(&d), "nobody@example.org", false, &star);
+        let r = resolve(Some(&d), "nobody@example.org", false, false, &star);
         assert_eq!(
             (r.known, r.resolved.as_str()),
             (true, "collector@example.org")
@@ -220,17 +237,33 @@ mod tests {
     }
 
     #[test]
+    fn a_retired_address_never_reaches_the_catch_all() {
+        let d = domain("api", false);
+        let star = vec![("*".to_string(), "collector@example.org".to_string())];
+        let r = resolve(Some(&d), "gone@example.org", false, true, &star);
+        assert!(!r.known, "refused, not collected");
+        assert_eq!(r.resolved, "gone@example.org");
+    }
+
+    #[test]
     fn api_mode_needs_a_collector_for_unknown_addresses() {
-        let r = resolve(Some(&domain("api", true)), "nobody@example.org", false, &[]);
+        let r = resolve(
+            Some(&domain("api", true)),
+            "nobody@example.org",
+            false,
+            false,
+            &[],
+        );
         assert!(!r.known, "the catch_all flag alone never reaches the store");
         let r = resolve(
             Some(&domain("forward", true)),
             "nobody@example.org",
             false,
+            false,
             &[],
         );
         assert!(r.known, "forward mode keeps the flag");
-        let r = resolve(None, "a@unhosted.example", true, &[]);
+        let r = resolve(None, "a@unhosted.example", true, false, &[]);
         assert!(!r.known);
     }
 }
