@@ -423,6 +423,11 @@ async fn analyse(
         .and_then(|m| m.from())
         .and_then(|l| l.first());
     let from_address = from_header.and_then(|f| f.address()).unwrap_or(from);
+    // Exactly one From header naming exactly one mailbox. With more, the parser's choice
+    // and DMARC's may differ, so no exemption is given on the header From.
+    let single_from = parsed.as_ref().is_some_and(|m| {
+        m.headers().all("From").count() == 1 && m.from().is_some_and(|l| l.mailboxes().count() == 1)
+    });
     let reply_to = parsed
         .as_ref()
         .and_then(|m| m.reply_to())
@@ -504,8 +509,10 @@ async fn analyse(
     // Only a challenge can be lifted, and only for an authenticated sender: DMARC for the
     // From address, or the envelope sender's own DKIM signature. The lookup runs only then.
     if matches!(a.verdict, Verdict::Challenge { .. }) {
+        let dmarc_from = a.auth.as_ref().and_then(|x| x.dmarc_from.as_deref());
         let addrs = exemption_addresses(
-            a.dmarc_pass,
+            a.dmarc_pass && single_from,
+            dmarc_from,
             from_address,
             a.identity.return_path_signed,
             from,
@@ -544,18 +551,26 @@ async fn analyse(
 }
 
 /// The sender addresses a challenge may be lifted for (established correspondence, or a
-/// reply in a thread we started): the header From when DMARC passed for it, and the
-/// envelope sender only when DKIM passed for the envelope sender's own domain. DKIM for
-/// the header From's domain says nothing about the envelope, so it never vouches for it.
+/// reply in a thread we started): the header From when DMARC passed for that very address
+/// (its domain is the one DMARC judged, `header.from`, and the message has one From), and
+/// the envelope sender only when DKIM passed for the envelope sender's own domain. DKIM
+/// for the header From's domain says nothing about the envelope, so it never vouches for it.
 fn exemption_addresses(
-    dmarc_pass: bool,
+    dmarc_pass_single_from: bool,
+    dmarc_from: Option<&str>,
     header_from: &str,
     return_path_signed: bool,
     envelope_from: &str,
 ) -> Vec<String> {
     let mut addrs = Vec::new();
-    if dmarc_pass {
-        addrs.push(header_from.to_ascii_lowercase());
+    let header_from = header_from.to_ascii_lowercase();
+    let judged = dmarc_from.is_some_and(|d| {
+        header_from
+            .rsplit_once('@')
+            .is_some_and(|(_, dom)| dom.eq_ignore_ascii_case(d.trim()))
+    });
+    if dmarc_pass_single_from && judged {
+        addrs.push(header_from);
     }
     if return_path_signed {
         let env = envelope_from.to_ascii_lowercase();
@@ -685,16 +700,34 @@ mod tests {
     fn exemption_never_vouches_for_an_unsigned_envelope() {
         use super::exemption_addresses;
         assert_eq!(
-            exemption_addresses(true, "Me@Attacker.example", false, "friend@victim.example"),
+            exemption_addresses(
+                true,
+                Some("attacker.example"),
+                "Me@Attacker.example",
+                false,
+                "friend@victim.example"
+            ),
             vec!["me@attacker.example"]
         );
-        assert!(exemption_addresses(false, "x@a.example", false, "y@b.example").is_empty());
+        assert!(exemption_addresses(false, None, "x@a.example", false, "y@b.example").is_empty());
+        // DMARC judged another domain (a second From header): the From read here is not
+        // the one that passed.
+        assert!(
+            exemption_addresses(
+                true,
+                Some("attacker.example"),
+                "friend@victim.example",
+                false,
+                "x@attacker.example"
+            )
+            .is_empty()
+        );
         assert_eq!(
-            exemption_addresses(false, "x@a.example", true, "Bounce@B.example"),
+            exemption_addresses(false, None, "x@a.example", true, "Bounce@B.example"),
             vec!["bounce@b.example"]
         );
         assert_eq!(
-            exemption_addresses(true, "a@x.example", true, "a@x.example"),
+            exemption_addresses(true, Some("x.example"), "a@x.example", true, "a@x.example"),
             vec!["a@x.example"]
         );
     }
