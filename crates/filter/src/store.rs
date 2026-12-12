@@ -369,7 +369,9 @@ pub async fn correspondent(env: &Env, rcpt: &str, senders: &[String], since: u64
 }
 
 /// Applies one feedback event to every identity it names. Idempotent: an event already
-/// recorded (same message, recipient and outcome) changes nothing. The event row and the
+/// recorded (same message, recipient, sender and outcome) changes nothing. The sender is
+/// part of the key because one sent message yields a `contacted` event per external
+/// recipient, all with the same Message-ID and our user as `recipient`. The event row and the
 /// score writes go in one batch (a D1 transaction), so a failure leaves neither behind and
 /// the queue's retry starts clean. The consumer runs with `max_concurrency = 1`, so the
 /// read-then-write below can't race another batch.
@@ -381,6 +383,10 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
         .to_string();
     let at = ev.at as f64;
 
+    if ev.outcome == edge_mail_core::reputation::Outcome::Forgotten {
+        return forget(&db, &ev.recipient).await;
+    }
+
     let mut reads = score_reads(&db, &ev_keys(ev))?;
     reads.push(stmt(
         &db,
@@ -390,20 +396,31 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
     )?);
     reads.push(stmt(
         &db,
-        "SELECT 1 AS hit FROM feedback_events \
-         WHERE message_id = ?1 AND recipient = ?2 AND outcome_type = ?3",
-        &[s(&ev.message_id), s(&ev.recipient), s(&outcome)],
-    )?);
-    // Positive reports this tenant has already counted for this sender domain today.
-    reads.push(stmt(
-        &db,
-        "SELECT count(*) AS n FROM feedback_events WHERE tenant = ?1 AND sender_domain = ?2          AND score_delta > 0 AND created_at >= ?3",
+        "SELECT 1 AS hit FROM feedback_events WHERE message_id = ?1 AND recipient = ?2 \
+         AND sender_address = ?3 AND outcome_type = ?4",
         &[
-            s(ev.tenant.as_deref().unwrap_or_default()),
-            s(ev.sender_domain.as_deref().unwrap_or_default()),
-            n(at - 86_400.0),
+            s(&ev.message_id),
+            s(&ev.recipient),
+            s(&ev.sender),
+            s(&outcome),
         ],
     )?);
+    // Score this tenant's reports have already added to this sender domain today. Only
+    // read when the cap can apply: a tenant, a sender domain, and an outcome that can
+    // raise a score.
+    let tenant_capped = match (ev.tenant.as_deref(), ev.sender_domain.as_deref()) {
+        (Some(t), Some(d)) if ev.outcome.moves_score() && !ev.is_own_domain() => {
+            reads.push(stmt(
+                &db,
+                "SELECT coalesce(sum(score_delta), 0) AS n FROM feedback_events \
+                 WHERE tenant = ?1 AND sender_domain = ?2 AND score_delta > 0 \
+                 AND created_at >= ?3",
+                &[s(t), s(d), n(at - 86_400.0)],
+            )?);
+            true
+        }
+        _ => false,
+    };
     let r = db.batch(reads).await?;
     if !r[5].results::<serde_json::Value>()?.is_empty() {
         return Ok(()); // already applied
@@ -413,9 +430,12 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
     struct Count {
         n: f64,
     }
-    let tenant_count = r[6].results::<Count>()?.first().map_or(0.0, |c| c.n);
-    let positive_capped =
-        ev.tenant.is_some() && tenant_count >= f64::from(cfg.tenant_daily_positive_cap);
+    let gain_room = if tenant_capped {
+        let gained = r[6].results::<Count>()?.first().map_or(0.0, |c| c.n);
+        Some(cfg.tenant_daily_gain_cap - gained)
+    } else {
+        None
+    };
     let step = |row: Option<ScoreRow>| {
         feedback::next_for(
             row.map(|x| x.stored()),
@@ -423,7 +443,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
             ev.outcome,
             repeat,
             &ev.source,
-            positive_capped,
+            gain_room,
             cfg,
         )
     };
@@ -437,7 +457,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
     });
     // `contacted` never moves a score, and nor does a store's report about mail from its
     // own domain: only the event row (for idempotency) and the pair are written.
-    if ev.outcome == edge_mail_core::reputation::Outcome::Contacted || ev.is_own_domain() {
+    if !ev.outcome.moves_score() || ev.is_own_domain() {
         let mut writes = vec![event_row(&db, ev, &outcome, 0.0, at)?];
         if let Some(p) = pair {
             writes.push(p?);
@@ -524,6 +544,64 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
 }
 
 /// The `feedback_events` row that makes an event idempotent.
+/// Forgets a recipient the store has erased or reassigned: its correspondent pairs (either
+/// side) and its feedback rows. Scores are kept; they belong to senders, not to the
+/// recipient. Idempotent.
+async fn forget(db: &D1Database, recipient: &str) -> Result<()> {
+    db.batch(vec![
+        stmt(
+            db,
+            "DELETE FROM correspondents WHERE recipient = ?1 OR correspondent = ?1",
+            &[s(recipient)],
+        )?,
+        stmt(
+            db,
+            "DELETE FROM feedback_events WHERE recipient = ?1",
+            &[s(recipient)],
+        )?,
+    ])
+    .await?;
+    Ok(())
+}
+
+/// Feedback rows are kept 35 days and complaints a year (R6-01, which keeps complaints in
+/// `feedback_events` so repeat complaints are still recognised), and correspondent pairs
+/// for the correspondence window, so REP_DB stays bounded. Returns the rows deleted.
+pub async fn prune(env: &Env, now: u64) -> Result<u64> {
+    let db = env.d1("REP_DB")?;
+    let now = now as f64;
+    let r = db
+        .batch(vec![
+            stmt(
+                &db,
+                "DELETE FROM feedback_events WHERE created_at < ?1 \
+                 AND outcome_type NOT IN ('user_spam', 'user_blocked')",
+                &[n(now - FEEDBACK_KEEP_SECS)],
+            )?,
+            stmt(
+                &db,
+                "DELETE FROM feedback_events WHERE created_at < ?1",
+                &[n(now - COMPLAINT_KEEP_SECS)],
+            )?,
+            stmt(
+                &db,
+                "DELETE FROM correspondents WHERE last_at < ?1",
+                &[n(now - crate::pipeline::CORRESPONDENCE_SECS as f64)],
+            )?,
+        ])
+        .await?;
+    let mut total = 0;
+    for x in r {
+        total += x.meta()?.and_then(|m| m.changes).unwrap_or(0) as u64;
+    }
+    Ok(total)
+}
+
+/// How long feedback rows are kept.
+const FEEDBACK_KEEP_SECS: f64 = 35.0 * 86_400.0;
+/// How long complaints are kept, for repeat-complaint checks.
+const COMPLAINT_KEEP_SECS: f64 = 365.0 * 86_400.0;
+
 fn event_row(
     db: &D1Database,
     ev: &Event,

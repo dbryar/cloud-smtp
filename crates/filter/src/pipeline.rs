@@ -23,7 +23,7 @@ use worker::{Date, Env, ForwardableEmailMessage, Result};
 
 /// How long a correspondence lasts after the recipient last wrote to or replied to the
 /// sender: 18 months (the draft recommends at least 12).
-const CORRESPONDENCE_SECS: u64 = 548 * 86_400;
+pub(crate) const CORRESPONDENCE_SECS: u64 = 548 * 86_400;
 
 /// The one reject text, for unknown recipients, rule blocks and low scores alike, so a
 /// reject reveals neither which mailboxes exist nor how a sender scored.

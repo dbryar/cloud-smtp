@@ -58,6 +58,7 @@ You need a Cloudflare account with the mail domains on Cloudflare DNS, [bun](htt
    for f in ../../migrations/rep/*.sql; do bunx wrangler d1 execute edge-mail-rep --remote --file "$f"; done
    for f in ../../migrations/dir/*.sql; do bunx wrangler d1 execute edge-mail-dir --remote --file "$f"; done
    ```
+   On a database that already exists, run only the files added since it was last migrated (for v0.3.0, `migrations/rep/0004_feedback_dedup_sender.sql`).
 6. **Set the secrets:** `bunx wrangler secret put SPAMHAUS_DQS_KEY` in `crates/filter`, if you use Spamhaus DQS.
 7. **Deploy pay first** (it defines the `Token` Durable Object the filter binds), then the filter:
    ```sh

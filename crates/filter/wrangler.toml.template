@@ -59,10 +59,20 @@ queue = "edge-mail-feedback"
 max_batch_size = 25
 max_batch_timeout = 5
 max_retries = 5
+retry_delay = 60
 max_concurrency = 1
-# Events that never decode, or keep failing, land here for inspection (created by
-# DEPLOY.md's queue step).
+# Events that never decode, or keep failing, land here (created by DEPLOY.md's queue step).
 dead_letter_queue = "edge-mail-feedback-dlq"
+
+# The same handler drains the dead-letter queue slowly, so events that failed through a
+# short REP_DB outage are applied once it recovers. Every failure here logs an error;
+# alert on them. Events that still fail after 48 hourly retries are dropped.
+[[queues.consumers]]
+queue = "edge-mail-feedback-dlq"
+max_batch_size = 10
+max_retries = 48
+retry_delay = 3600
+max_concurrency = 1
 
 [[durable_objects.bindings]]
 name = "TOKEN"

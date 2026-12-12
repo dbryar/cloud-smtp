@@ -57,9 +57,12 @@ The mail store reads this type through its git dependency on `edge_mail_core`, s
 The store sends `feedback::Event` to `edge-mail-feedback`, echoing `rcpt` (as `recipient`), `messageId` (as `message_id`) and `keys` exactly as received.
 
 - **`source`** is `user` for a person and `agent` for an agent acting in a mailbox. An agent's report carries a quarter of the change and moves a score by 2 points at most (`agent_weight`, `agent_max_change` in the dynamics config).
-- **`tenant`** names the store's tenant for the recipient. Positive reports are capped at 20 per tenant and sender domain per day (`tenant_daily_positive_cap`), so one tenant's accounts can't launder a sender. A report about mail from the recipient's own domain never moves that domain's score.
-- **`contacted`** is sent for every message a user sends to an external address (`Event::contacted`). It never moves a score. It and `replied` record the pair in `correspondents`. The filter never challenges an authenticated sender (DMARC pass, or the envelope sender's own DKIM) whom the recipient has written to or replied to in the last 18 months (draft §4.6, established correspondence). Rejects still apply.
-- **Decoding:** the consumer decodes each message on its own, so one that doesn't decode can't stop the batch. Failures go to the dead-letter queue `edge-mail-feedback-dlq` after five retries.
+- **`tenant`** names the store's tenant for the recipient. One tenant's reports can add at most 10 points a day to one sender domain (`tenant_daily_gain_cap`, v0.3.0; it counts score movement, not events), so one tenant's accounts can't launder a sender. A report about mail from the recipient's own domain never moves that domain's score.
+- **`contacted`** is sent once per external recipient of every message a user sends (`Event::contacted`). The idempotency key is (`message_id`, `recipient`, `sender`, outcome), so every recipient of one message is recorded (v0.3.0; v0.2.0 recorded only the first). It never moves a score. It and `replied` record the pair in `correspondents`. The filter never challenges an authenticated sender (DMARC pass, or the envelope sender's own DKIM) whom the recipient has written to or replied to in the last 18 months (draft §4.6, established correspondence). Rejects still apply.
+- **`forgotten`** (v0.3.0, `Event::forgotten`) is sent when the store erases a user or gives the address to someone else. cloud-smtp deletes that address's correspondent pairs (either side) and its feedback rows. Scores are kept, since they belong to senders.
+- **Retention:** feedback rows are kept 35 days, complaints a year, and correspondent pairs 548 days (weekly cron).
+- **Decoding and retries:** the consumer decodes each message on its own, so one that doesn't decode can't stop the batch. Failures retry after 60 seconds, five times, then go to `edge-mail-feedback-dlq`. The same handler drains that queue hourly for 48 hours, so events that failed through a short outage are applied once it recovers; every failure there logs an error to alert on.
+- **Versioning:** the same rules as Delivery. The consumer deploys before any producer sends a new field or outcome, and a new outcome is a contract change (it adds an enum variant), released as a new minor version. An event that doesn't decode goes to the dead-letter queue, never dropped.
 
 ## Test domain (Round 3)
 
@@ -68,7 +71,7 @@ The store sends `feedback::Event` to `edge-mail-feedback`, echoing `rcpt` (as `r
 1. **Spikes (phase 1)** run on `opencall-api.com` instead (Round 3). Email Routing refuses to onboard a zone that still has non-Cloudflare MX records, so it can't run beside nexustech's live mail. opencall-api.com had no MX and no mail.
 2. **Shadow mode (phase 3)** switches nexustech.com.au to Email Routing. A DNS backup was taken on 2026-12-04 (local `.local/`, not committed); take a fresh one before the switch. Use the API token in `CLOUDFLARE_DNS_API_TOKEN_FILE`, because wrangler's OAuth has no DNS scope.
    - Remove the apex MX (`nexustech.com.au` → the legacy server).
-   - `send.nexustech.com.au` MX → Amazon SES is a leftover; SES is no longer used, so it can be removed too, along with its SES TXT records.
+   - `send.nexustech.com.au` MX → Amazon SES is a leftover from the legacy setup. The mail store (cloud-mail, its decision D7) now plans to send through SES with a custom MAIL FROM, so check that design before removing these records.
    - Traffic is low (a handful of inbound messages), which makes nexustech a low-risk first real domain. Forward mode needs a verified destination whose MX is still the legacy server, e.g. a catch-all address on a sub-domain with its own MX → `LEGACY_MAIL_PUBLIC_HOST` (DNS only, not proxied).
 
 ## Shadow mode (phase 3)
