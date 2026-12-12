@@ -1,6 +1,6 @@
 //! D1 reads and writes: the recipient directory (`DIR_DB`) and reputation (`REP_DB`).
 
-use edge_mail_core::feedback::{self, Event, Stored};
+use edge_mail_core::feedback::{self, Event, Stored, base_address};
 use edge_mail_core::identity::{Identity, Keys};
 use edge_mail_core::lists;
 use edge_mail_core::reputation::DynamicsConfig;
@@ -177,6 +177,15 @@ fn resolve(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tagged_pattern_escapes_like_wildcards() {
+        assert_eq!(
+            super::tagged_pattern("dan@example.org"),
+            "dan+%@example.org"
+        );
+        assert_eq!(super::tagged_pattern("a_b@x%y.org"), "a\\_b+%@x\\%y.org");
+    }
+
     use super::*;
 
     fn domain(mode: &str, catch_all: bool) -> Domain {
@@ -357,7 +366,7 @@ pub async fn correspondent(env: &Env, rcpt: &str, senders: &[String], since: u64
         let hit = stmt(
             &db,
             "SELECT 1 AS hit FROM correspondents              WHERE recipient = ?1 AND correspondent = ?2 AND last_at >= ?3 LIMIT 1",
-            &[s(&rcpt.trim().to_ascii_lowercase()), s(sender), n(since as f64)],
+            &[s(&base_address(rcpt)), s(sender), n(since as f64)],
         )?
         .first::<serde_json::Value>(None)
         .await?;
@@ -391,12 +400,7 @@ pub async fn replies_to_ours(
              WHERE feedback_events.message_id = j.value AND recipient = ?1 \
              AND sender_address = ?2 AND outcome_type IN ('contacted', 'answered') \
              AND created_at >= ?4 LIMIT 1",
-            &[
-                s(&rcpt.trim().to_ascii_lowercase()),
-                s(sender),
-                s(&ids),
-                n(since as f64),
-            ],
+            &[s(&base_address(rcpt)), s(sender), s(&ids), n(since as f64)],
         )?
         .first::<serde_json::Value>(None)
         .await?;
@@ -426,14 +430,14 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
     let at = (ev.at as f64).min(now);
 
     if ev.outcome == edge_mail_core::reputation::Outcome::Forgotten {
-        return forget(&db, &ev.recipient, at).await;
+        return forget(&db, &base_address(&ev.recipient), at).await;
     }
     // An event about a recipient that was forgotten at or after the event's time belongs
     // to the address's previous holder: it arrived late (a retry or a redrive) and is
     // ignored, so the next holder never inherits the old holder's correspondents.
     let watermark = db
         .prepare("SELECT at FROM forgotten_recipients WHERE recipient = ?1")
-        .bind(&[s(&ev.recipient)])?
+        .bind(&[s(&base_address(&ev.recipient))])?
         .first::<f64>(Some("at"))
         .await?;
     if watermark.is_some_and(|w| at <= w) {
@@ -483,7 +487,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
             "INSERT INTO correspondents (recipient, correspondent, last_at) VALUES (?1, ?2, ?3) \
              ON CONFLICT (recipient, correspondent) DO UPDATE SET \
              last_at = max(last_at, excluded.last_at)",
-            &[s(&ev.recipient), s(&ev.sender), n(at)],
+            &[s(&base_address(&ev.recipient)), s(&ev.sender), n(at)],
         )
     });
     if !r[5].results::<serde_json::Value>()?.is_empty() {
@@ -631,12 +635,25 @@ async fn forget(db: &D1Database, recipient: &str, at: f64) -> Result<()> {
         stmt(
             db,
             "UPDATE feedback_events SET recipient = 'forgotten:' || id \
-             WHERE recipient = ?1 AND created_at <= ?2",
-            &[s(recipient), n(at)],
+             WHERE (recipient = ?1 OR recipient LIKE ?3 ESCAPE '\\') AND created_at <= ?2",
+            &[s(recipient), n(at), s(&tagged_pattern(recipient))],
         )?,
     ])
     .await?;
     Ok(())
+}
+
+/// A LIKE pattern matching every plus-tagged form of `base` (`dan+%@example.org`).
+fn tagged_pattern(base: &str) -> String {
+    let esc = |x: &str| {
+        x.replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    };
+    match base.rsplit_once('@') {
+        Some((local, domain)) => format!("{}+%@{}", esc(local), esc(domain)),
+        None => esc(base),
+    }
 }
 
 /// Feedback rows are kept 35 days and complaints a year (R6-01, which keeps complaints in

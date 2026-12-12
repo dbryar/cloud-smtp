@@ -155,6 +155,19 @@ impl Event {
     }
 }
 
+/// The mailbox an address delivers to, as correspondence is keyed: lowercased, with any
+/// plus tag removed (`Dan+Shop@Example.org` is `dan@example.org`).
+pub fn base_address(addr: &str) -> String {
+    let addr = addr.trim().to_ascii_lowercase();
+    match addr.rsplit_once('@') {
+        Some((local, domain)) => {
+            let base = local.split('+').next().unwrap_or(local);
+            format!("{base}@{domain}")
+        }
+        None => addr,
+    }
+}
+
 /// A stored score and when it was last written (unix seconds).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stored {
@@ -323,6 +336,13 @@ mod tests {
         assert!(!e.outcome.establishes_correspondence());
         assert!(!e.outcome.moves_score());
         assert_eq!(serde_json::to_value(&e).unwrap()["outcome"], "answered");
+    }
+
+    #[test]
+    fn base_address_drops_the_plus_tag() {
+        assert_eq!(base_address(" Dan+Shop@Example.org "), "dan@example.org");
+        assert_eq!(base_address("dan@example.org"), "dan@example.org");
+        assert_eq!(base_address("no-at-sign"), "no-at-sign");
     }
 
     #[test]
