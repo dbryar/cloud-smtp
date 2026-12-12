@@ -29,22 +29,38 @@ pub struct AuthResults {
     pub dmarc_from: Option<String>,
     /// The From domain's published DMARC policy (`policy.dmarc`: none, quarantine, reject).
     pub dmarc_policy: Option<String>,
+    /// The authserv-id of the header these came from, lowercased.
+    pub authserv_id: Option<String>,
 }
 
 /// Parses the trusted results from all `Authentication-Results` values, topmost first.
 ///
 /// Returns `None` if there is no header, or the topmost one isn't Cloudflare's.
 pub fn parse_trusted<S: AsRef<str>>(values_topmost_first: &[S]) -> Option<AuthResults> {
+    parse_trusted_from(values_topmost_first, &[CLOUDFLARE_AUTHSERV_ID])
+}
+
+/// [`parse_trusted`] for a reader that trusts other authserv-ids too, such as a mail store
+/// that stamps its own results on mail delivered between its accounts. Only the topmost
+/// header is read, and its authserv-id must be one of `trusted` (case-insensitive). The
+/// caller must strip any header carrying one of its own ids from mail it didn't stamp.
+pub fn parse_trusted_from<S: AsRef<str>>(
+    values_topmost_first: &[S],
+    trusted: &[&str],
+) -> Option<AuthResults> {
     let first = values_topmost_first.first()?.as_ref();
     let clean = strip_comments(&unfold(first));
     let mut clauses = clean.split(';').map(str::trim).filter(|c| !c.is_empty());
 
     let authserv = clauses.next()?.split_whitespace().next()?;
-    if !authserv.eq_ignore_ascii_case(CLOUDFLARE_AUTHSERV_ID) {
+    if !trusted.iter().any(|t| authserv.eq_ignore_ascii_case(t)) {
         return None;
     }
 
-    let mut out = AuthResults::default();
+    let mut out = AuthResults {
+        authserv_id: Some(authserv.to_ascii_lowercase()),
+        ..AuthResults::default()
+    };
     for clause in clauses {
         let mut words = clause.split_whitespace();
         let Some((method, result)) = words.next().and_then(|w| w.split_once('=')) else {
@@ -119,6 +135,23 @@ fn strip_comments(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_store_can_trust_its_own_authserv_id() {
+        let own = ["mail.store.example; dmarc=pass header.from=example.org"];
+        assert!(
+            super::parse_trusted(&own).is_none(),
+            "Cloudflare-only by default"
+        );
+        let r =
+            super::parse_trusted_from(&own, &[super::CLOUDFLARE_AUTHSERV_ID, "Mail.Store.Example"])
+                .unwrap();
+        assert_eq!(r.dmarc.as_deref(), Some("pass"));
+        assert_eq!(r.authserv_id.as_deref(), Some("mail.store.example"));
+        let cf = ["mx.cloudflare.net; dmarc=pass header.from=example.org"];
+        let r = super::parse_trusted_from(&cf, &["mail.store.example"]);
+        assert!(r.is_none(), "only the ids given");
+    }
+
     use super::*;
 
     const CF: &str = "mx.cloudflare.net;\r\n\tdkim=pass header.d=example.com header.s=s1 header.b=AbC;\r\n\tdmarc=pass header.from=example.com policy.dir=none;\r\n\tspf=pass (mx.cloudflare.net: domain of a@example.com designates 203.0.113.7 as permitted sender) smtp.mailfrom=a@example.com;\r\n\tarc=none smtp.remote-ip=203.0.113.7";

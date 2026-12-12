@@ -1,0 +1,4 @@
+[
+ {"v":1,"message_id":"forget:dan@example.org","recipient":"dan@example.org","outcome":"forgotten","source":"user","sender":"","sender_domain":null,"mta_domain":null,"ip_key":null,"at":1765500400,"tenant":"t1"},
+ {"v":1,"message_id":"<ans1@example.org>","recipient":"bot@example.org","outcome":"answered","source":"agent","sender":"ann@example.net","sender_domain":null,"mta_domain":null,"ip_key":null,"at":1765500500,"tenant":"t1"}
+]

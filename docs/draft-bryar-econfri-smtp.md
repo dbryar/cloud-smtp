@@ -268,6 +268,8 @@ A reply is never charged.  A receiving MTA MUST NOT challenge a message from a s
 
 The exemption applies only to a sender whose reputation can be attributed to its domain ({{reputation-binding}}): the message carries a valid DKIM signature from a domain in the sender's organization.  Otherwise anyone could claim a correspondent's address and pass without a challenge.
 
+A reply within a thread is exempt even before a correspondence is established.  A receiving MTA MUST NOT challenge a message from a DKIM-authenticated sender whose In-Reply-To or References field names a message the recipient sent to that sender address within a period of local policy (RECOMMENDED: at least 30 days).  This covers a recipient that answered the sender automatically, for example an agent's acknowledgement: the sender's reply in that thread is not charged, but the automatic answer does not by itself establish a correspondence, so it cannot be used to buy unchallenged delivery for later, unrelated mail.  A message that names no such message is treated as new contact.
+
 A receiver learns of correspondence from its own users' mail: the mail store or submission service behind the receiving domain records the external addresses its users write to and reply to, and passes them to the receiving MTA.  A receiver that cannot see its users' outgoing mail SHOULD NOT enforce challenges on mailboxes whose users send mail.
 
 # Challenge Response Format {#challenge-response-format}

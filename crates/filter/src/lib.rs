@@ -26,12 +26,15 @@ async fn email(message: ForwardableEmailMessage, env: Env, _ctx: Context) -> Res
     pipeline::handle(&message, &env).await
 }
 
-/// Applies feedback events to reputation. Configured with `max_concurrency = 1` and a
-/// dead-letter queue. Each message is decoded on its own, so one that doesn't decode can't
-/// stop the batch: it is retried into the dead-letter queue for someone to look at.
+/// Applies feedback events to reputation. Configured with `max_concurrency = 1`, a retry
+/// delay and a dead-letter queue. Each message is decoded on its own, so one that doesn't
+/// decode can't stop the batch. The same handler also consumes the dead-letter queue with
+/// a long retry delay, so events that failed through a short outage are redriven by
+/// themselves; every failure there is logged as an error for the DLQ alert.
 #[event(queue)]
 async fn queue(batch: MessageBatch<serde_json::Value>, env: Env, _ctx: Context) -> Result<()> {
     let cfg = pipeline::load_config(&env).await;
+    let dlq = batch.queue().ends_with("-dlq");
     for m in batch.messages()? {
         let ev: Event = match serde_json::from_value(m.body().clone()) {
             Ok(ev) => ev,
@@ -44,7 +47,8 @@ async fn queue(batch: MessageBatch<serde_json::Value>, env: Env, _ctx: Context) 
         match store::apply_feedback(&env, &ev, &cfg.dynamics).await {
             Ok(()) => m.ack(),
             Err(e) => {
-                worker::console_error!("feedback {} failed, retrying: {e}", ev.message_id);
+                let from = if dlq { "dead-letter " } else { "" };
+                worker::console_error!("{from}feedback {} failed, retrying: {e}", ev.message_id);
                 m.retry();
             }
         }
@@ -52,8 +56,9 @@ async fn queue(batch: MessageBatch<serde_json::Value>, env: Env, _ctx: Context) 
     Ok(())
 }
 
-/// Every 15 minutes: delete held copies past their TTL. Weekly: nothing yet (score decay
-/// is applied on read, so there is no compaction to do).
+/// Every 15 minutes: delete held copies past their TTL. Weekly: prune feedback rows past
+/// 35 days and correspondent pairs past the correspondence window (score decay is applied
+/// on read, so scores need no compaction).
 #[event(scheduled)]
 async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let now = Date::now().as_millis() / 1000;
@@ -61,6 +66,10 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         "*/15 * * * *" => match challenge::expire_held(&env, now).await {
             Ok(n) => worker::console_log!("cron: expired {n} held message(s)"),
             Err(e) => worker::console_error!("cron: held expiry failed: {e}"),
+        },
+        "17 3 * * 1" => match store::prune(&env, now).await {
+            Ok(n) => worker::console_log!("cron: pruned {n} feedback row(s)"),
+            Err(e) => worker::console_error!("cron: prune failed: {e}"),
         },
         other => worker::console_log!("cron {other}: nothing to do"),
     }

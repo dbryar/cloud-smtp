@@ -1,6 +1,6 @@
 //! D1 reads and writes: the recipient directory (`DIR_DB`) and reputation (`REP_DB`).
 
-use edge_mail_core::feedback::{self, Event, Stored};
+use edge_mail_core::feedback::{self, Event, Stored, base_address};
 use edge_mail_core::identity::{Identity, Keys};
 use edge_mail_core::lists;
 use edge_mail_core::reputation::DynamicsConfig;
@@ -81,6 +81,11 @@ pub async fn directory(env: &Env, rcpt: &str) -> Result<Directory> {
                 "SELECT owner, pattern, kind FROM sender_lists WHERE owner IN (?1, '*')",
                 &[s(rcpt)],
             )?,
+            stmt(
+                &db,
+                "SELECT 1 AS hit FROM retired WHERE domain = ?1 AND local_part = ?2",
+                &[s(domain), s(base)],
+            )?,
         ])
         .await?;
     #[derive(Deserialize)]
@@ -115,7 +120,14 @@ pub async fn directory(env: &Env, rcpt: &str) -> Result<Directory> {
             block: l.kind == "block",
         })
         .collect();
-    let r = resolve(domain_row.as_ref(), rcpt, address, &aliases);
+    let retired = !r[4].results::<Hit>()?.is_empty();
+    let r = resolve(
+        domain_row.as_ref(),
+        rcpt,
+        address && !retired,
+        retired,
+        &aliases,
+    );
     Ok(Directory {
         domain: domain_row,
         known: r.known,
@@ -137,11 +149,13 @@ struct Resolved {
 /// `*` naming a collector, as in Modoboa, so in API mode mail only reaches the store for
 /// an address nobody has when a collector is configured. The older `catch_all` flag
 /// (every local part exists, delivered through the forward template) applies to forward
-/// mode only.
+/// mode only. A retired local part is unknown whatever else matches, so its mail is
+/// refused rather than falling through to the catch-all.
 fn resolve(
     domain: Option<&Domain>,
     rcpt: &str,
     address: bool,
+    retired: bool,
     aliases: &[(String, String)],
 ) -> Resolved {
     let alias = |exact: bool| {
@@ -163,6 +177,9 @@ fn resolve(
     let Some(d) = domain else {
         return as_is(false);
     };
+    if retired {
+        return as_is(false);
+    }
     if let Some(t) = alias(true) {
         return to_alias(t);
     }
@@ -177,6 +194,7 @@ fn resolve(
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     fn domain(mode: &str, catch_all: bool) -> Domain {
@@ -200,18 +218,18 @@ mod tests {
             al("*", "collector@example.org"),
             al("sales", "dan@example.org"),
         ];
-        let r = resolve(Some(&d), "sales@example.org", false, &both);
+        let r = resolve(Some(&d), "sales@example.org", false, false, &both);
         assert_eq!((r.known, r.resolved.as_str()), (true, "dan@example.org"));
 
         let star = [al("*", "collector@example.org")];
-        let r = resolve(Some(&d), "dan+x@example.org", true, &star);
+        let r = resolve(Some(&d), "dan+x@example.org", true, false, &star);
         assert_eq!(
             (r.known, r.via_alias, r.resolved.as_str()),
             (true, false, "dan+x@example.org"),
             "a real mailbox never goes to the collector"
         );
 
-        let r = resolve(Some(&d), "nobody@example.org", false, &star);
+        let r = resolve(Some(&d), "nobody@example.org", false, false, &star);
         assert_eq!(
             (r.known, r.resolved.as_str()),
             (true, "collector@example.org")
@@ -219,17 +237,33 @@ mod tests {
     }
 
     #[test]
+    fn a_retired_address_never_reaches_the_catch_all() {
+        let d = domain("api", false);
+        let star = vec![("*".to_string(), "collector@example.org".to_string())];
+        let r = resolve(Some(&d), "gone@example.org", false, true, &star);
+        assert!(!r.known, "refused, not collected");
+        assert_eq!(r.resolved, "gone@example.org");
+    }
+
+    #[test]
     fn api_mode_needs_a_collector_for_unknown_addresses() {
-        let r = resolve(Some(&domain("api", true)), "nobody@example.org", false, &[]);
+        let r = resolve(
+            Some(&domain("api", true)),
+            "nobody@example.org",
+            false,
+            false,
+            &[],
+        );
         assert!(!r.known, "the catch_all flag alone never reaches the store");
         let r = resolve(
             Some(&domain("forward", true)),
             "nobody@example.org",
             false,
+            false,
             &[],
         );
         assert!(r.known, "forward mode keeps the flag");
-        let r = resolve(None, "a@unhosted.example", true, &[]);
+        let r = resolve(None, "a@unhosted.example", true, false, &[]);
         assert!(!r.known);
     }
 }
@@ -357,7 +391,41 @@ pub async fn correspondent(env: &Env, rcpt: &str, senders: &[String], since: u64
         let hit = stmt(
             &db,
             "SELECT 1 AS hit FROM correspondents              WHERE recipient = ?1 AND correspondent = ?2 AND last_at >= ?3 LIMIT 1",
-            &[s(&rcpt.trim().to_ascii_lowercase()), s(sender), n(since as f64)],
+            &[s(&base_address(rcpt)), s(sender), n(since as f64)],
+        )?
+        .first::<serde_json::Value>(None)
+        .await?;
+        if hit.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a message from one of `senders` to `rcpt` replies to one of `reply_ids`, a
+/// message our user sent that sender (`contacted` or `answered`) since `since`. A reply in
+/// a thread we started is never challenged (draft section 4.6), even without an
+/// established correspondence. Feedback rows are kept 35 days, which bounds the window.
+pub async fn replies_to_ours(
+    env: &Env,
+    rcpt: &str,
+    senders: &[String],
+    reply_ids: &[String],
+    since: u64,
+) -> Result<bool> {
+    if reply_ids.is_empty() {
+        return Ok(false);
+    }
+    let db = env.d1("REP_DB")?;
+    let ids = serde_json::to_string(reply_ids)?;
+    for sender in senders {
+        let hit = stmt(
+            &db,
+            "SELECT 1 AS hit FROM feedback_events, json_each(?3) AS j \
+             WHERE feedback_events.message_id = j.value AND recipient = ?1 \
+             AND sender_address = ?2 AND outcome_type IN ('contacted', 'answered') \
+             AND created_at >= ?4 LIMIT 1",
+            &[s(&base_address(rcpt)), s(sender), s(&ids), n(since as f64)],
         )?
         .first::<serde_json::Value>(None)
         .await?;
@@ -369,7 +437,9 @@ pub async fn correspondent(env: &Env, rcpt: &str, senders: &[String], since: u64
 }
 
 /// Applies one feedback event to every identity it names. Idempotent: an event already
-/// recorded (same message, recipient and outcome) changes nothing. The event row and the
+/// recorded (same message, recipient, sender and outcome) changes nothing. The sender is
+/// part of the key because one sent message yields a `contacted` event per external
+/// recipient, all with the same Message-ID and our user as `recipient`. The event row and the
 /// score writes go in one batch (a D1 transaction), so a failure leaves neither behind and
 /// the queue's retry starts clean. The consumer runs with `max_concurrency = 1`, so the
 /// read-then-write below can't race another batch.
@@ -379,33 +449,80 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let at = ev.at as f64;
+    // An event's time is never later than now: a future date (an import seed's forged
+    // Date, say) would otherwise outlive pruning and beat the `forgotten` watermark.
+    let now = (worker::Date::now().as_millis() / 1000) as f64;
+    let at = (ev.at as f64).min(now);
+
+    if ev.outcome == edge_mail_core::reputation::Outcome::Forgotten {
+        return forget(&db, &base_address(&ev.recipient), at).await;
+    }
+    // An event about a recipient that was forgotten at or after the event's time belongs
+    // to the address's previous holder: it arrived late (a retry or a redrive) and is
+    // ignored, so the next holder never inherits the old holder's correspondents.
+    let watermark = db
+        .prepare("SELECT at FROM forgotten_recipients WHERE recipient = ?1")
+        .bind(&[s(&base_address(&ev.recipient))])?
+        .first::<f64>(Some("at"))
+        .await?;
+    if watermark.is_some_and(|w| at <= w) {
+        return Ok(());
+    }
 
     let mut reads = score_reads(&db, &ev_keys(ev))?;
     reads.push(stmt(
         &db,
         "SELECT 1 AS hit FROM feedback_events WHERE sender_address = ?1 AND recipient = ?2 \
          AND outcome_type IN ('user_spam', 'user_blocked') LIMIT 1",
-        &[s(&ev.sender), s(&ev.recipient)],
+        &[s(&ev.sender), s(&base_address(&ev.recipient))],
     )?);
     reads.push(stmt(
         &db,
-        "SELECT 1 AS hit FROM feedback_events \
-         WHERE message_id = ?1 AND recipient = ?2 AND outcome_type = ?3",
-        &[s(&ev.message_id), s(&ev.recipient), s(&outcome)],
-    )?);
-    // Positive reports this tenant has already counted for this sender domain today.
-    reads.push(stmt(
-        &db,
-        "SELECT count(*) AS n FROM feedback_events WHERE tenant = ?1 AND sender_domain = ?2          AND score_delta > 0 AND created_at >= ?3",
+        "SELECT 1 AS hit FROM feedback_events WHERE message_id = ?1 AND recipient = ?2 \
+         AND sender_address = ?3 AND outcome_type = ?4",
         &[
-            s(ev.tenant.as_deref().unwrap_or_default()),
-            s(ev.sender_domain.as_deref().unwrap_or_default()),
-            n(at - 86_400.0),
+            s(&ev.message_id),
+            s(&base_address(&ev.recipient)),
+            s(&ev.sender),
+            s(&outcome),
         ],
     )?);
+    // Score this tenant's reports have already added to this sender domain today. Only
+    // read when the cap can apply: a tenant, a sender domain, and an outcome that can
+    // raise a score.
+    let tenant_capped = match (ev.tenant.as_deref(), ev.sender_domain.as_deref()) {
+        (Some(t), Some(d)) if ev.outcome.moves_score() && !ev.is_own_domain() => {
+            reads.push(stmt(
+                &db,
+                "SELECT coalesce(sum(score_delta), 0) AS n FROM feedback_events \
+                 WHERE tenant = ?1 AND sender_domain = ?2 AND score_delta > 0 \
+                 AND created_at >= ?3",
+                &[s(t), s(d), n(at - 86_400.0)],
+            )?);
+            true
+        }
+        _ => false,
+    };
     let r = db.batch(reads).await?;
+    // A correspondence pair is refreshed even when the event row exists, so a repeated
+    // report with a later `at` (an import seed, say) moves `last_at` forward.
+    let pair = ev.outcome.establishes_correspondence().then(|| {
+        stmt(
+            &db,
+            "INSERT INTO correspondents (recipient, correspondent, last_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (recipient, correspondent) DO UPDATE SET \
+             last_at = max(last_at, excluded.last_at)",
+            &[
+                s(&base_address(&ev.recipient)),
+                s(&base_address(&ev.sender)),
+                n(at),
+            ],
+        )
+    });
     if !r[5].results::<serde_json::Value>()?.is_empty() {
+        if let Some(p) = pair {
+            p?.run().await?;
+        }
         return Ok(()); // already applied
     }
     let repeat = ev.outcome.is_complaint() && !r[4].results::<serde_json::Value>()?.is_empty();
@@ -413,9 +530,12 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
     struct Count {
         n: f64,
     }
-    let tenant_count = r[6].results::<Count>()?.first().map_or(0.0, |c| c.n);
-    let positive_capped =
-        ev.tenant.is_some() && tenant_count >= f64::from(cfg.tenant_daily_positive_cap);
+    let gain_room = if tenant_capped {
+        let gained = r[6].results::<Count>()?.first().map_or(0.0, |c| c.n);
+        Some(cfg.tenant_daily_gain_cap - gained)
+    } else {
+        None
+    };
     let step = |row: Option<ScoreRow>| {
         feedback::next_for(
             row.map(|x| x.stored()),
@@ -423,21 +543,13 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
             ev.outcome,
             repeat,
             &ev.source,
-            positive_capped,
+            gain_room,
             cfg,
         )
     };
-    // A report that establishes a correspondence records the pair, whatever else it does.
-    let pair = ev.outcome.establishes_correspondence().then(|| {
-        stmt(
-            &db,
-            "INSERT INTO correspondents (recipient, correspondent, last_at) VALUES (?1, ?2, ?3)              ON CONFLICT (recipient, correspondent) DO UPDATE SET              last_at = max(last_at, excluded.last_at)",
-            &[s(&ev.recipient), s(&ev.sender), n(at)],
-        )
-    });
     // `contacted` never moves a score, and nor does a store's report about mail from its
     // own domain: only the event row (for idempotency) and the pair are written.
-    if ev.outcome == edge_mail_core::reputation::Outcome::Contacted || ev.is_own_domain() {
+    if !ev.outcome.moves_score() || ev.is_own_domain() {
         let mut writes = vec![event_row(&db, ev, &outcome, 0.0, at)?];
         if let Some(p) = pair {
             writes.push(p?);
@@ -456,6 +568,9 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
 
     let mut writes = Vec::new();
     let (sender_score, sender_delta) = step(first_score(&r[0])?);
+    // The row's `score_delta` is what the tenant gain cap sums per sender domain, so it
+    // records the domain's change when there is a domain, else the sender's.
+    let mut ledger_delta = sender_delta;
     let bad = |d: f64| n(f64::from(u8::from(d < 0.0)));
     writes.push(stmt(
         &db,
@@ -476,6 +591,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
     )?);
     if let Some(d) = ev.sender_domain.as_deref() {
         let (score, delta) = step(first_score(&r[1])?);
+        ledger_delta = delta;
         writes.push(stmt(
             &db,
             "INSERT INTO domain_scores (domain, score, first_seen, last_seen, message_count, \
@@ -515,7 +631,7 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
             &[s(mta), s(dom), n(score), n(at), msg, bad(delta)],
         )?);
     }
-    writes.push(event_row(&db, ev, &outcome, sender_delta, at)?);
+    writes.push(event_row(&db, ev, &outcome, ledger_delta, at)?);
     if let Some(p) = pair {
         writes.push(p?);
     }
@@ -524,6 +640,77 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
 }
 
 /// The `feedback_events` row that makes an event idempotent.
+/// Forgets a recipient the store has erased or reassigned: its correspondent pairs (either
+/// side), and the address on its feedback rows (stored as the base address, so plus-tagged
+/// forms are covered), all as of `at`: anything newer belongs to
+/// the address's next holder and stays, so a late `forgotten` can't wipe it. Also records
+/// a watermark so late events from before `at`
+/// are ignored. Scores are kept; they belong to senders, not to the recipient. Idempotent.
+async fn forget(db: &D1Database, recipient: &str, at: f64) -> Result<()> {
+    db.batch(vec![
+        stmt(
+            db,
+            "INSERT INTO forgotten_recipients (recipient, at) VALUES (?1, ?2) \
+             ON CONFLICT (recipient) DO UPDATE SET at = max(at, excluded.at)",
+            &[s(recipient), n(at)],
+        )?,
+        stmt(
+            db,
+            "DELETE FROM correspondents WHERE (recipient = ?1 OR correspondent = ?1) \
+             AND last_at <= ?2",
+            &[s(recipient), n(at)],
+        )?,
+        // The rows stay, without the address, so the tenant gain-cap ledger and complaint
+        // history still count; the watermark stops replays of the old events.
+        stmt(
+            db,
+            "UPDATE feedback_events SET recipient = 'forgotten:' || id \
+             WHERE recipient = ?1 AND created_at <= ?2",
+            &[s(recipient), n(at)],
+        )?,
+    ])
+    .await?;
+    Ok(())
+}
+
+/// Feedback rows are kept 35 days and complaints a year (R6-01, which keeps complaints in
+/// `feedback_events` so repeat complaints are still recognised), and correspondent pairs
+/// for the correspondence window, so REP_DB stays bounded. Returns the rows deleted.
+pub async fn prune(env: &Env, now: u64) -> Result<u64> {
+    let db = env.d1("REP_DB")?;
+    let now = now as f64;
+    let r = db
+        .batch(vec![
+            stmt(
+                &db,
+                "DELETE FROM feedback_events WHERE created_at < ?1 \
+                 AND outcome_type NOT IN ('user_spam', 'user_blocked')",
+                &[n(now - FEEDBACK_KEEP_SECS)],
+            )?,
+            stmt(
+                &db,
+                "DELETE FROM feedback_events WHERE created_at < ?1",
+                &[n(now - COMPLAINT_KEEP_SECS)],
+            )?,
+            stmt(
+                &db,
+                "DELETE FROM correspondents WHERE last_at < ?1",
+                &[n(now - crate::pipeline::CORRESPONDENCE_SECS as f64)],
+            )?,
+        ])
+        .await?;
+    let mut total = 0;
+    for x in r {
+        total += x.meta()?.and_then(|m| m.changes).unwrap_or(0) as u64;
+    }
+    Ok(total)
+}
+
+/// How long feedback rows are kept.
+const FEEDBACK_KEEP_SECS: f64 = 35.0 * 86_400.0;
+/// How long complaints are kept, for repeat-complaint checks.
+const COMPLAINT_KEEP_SECS: f64 = 365.0 * 86_400.0;
+
 fn event_row(
     db: &D1Database,
     ev: &Event,
@@ -541,7 +728,7 @@ fn event_row(
             s(outcome),
             s(&ev.sender),
             s(ev.sender_domain.as_deref().unwrap_or_default()),
-            s(&ev.recipient),
+            s(&base_address(&ev.recipient)),
             n(delta),
             s(&ev.source),
             ev.tenant.as_deref().map_or(JsValue::NULL, s),

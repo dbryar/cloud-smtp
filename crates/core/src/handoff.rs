@@ -58,9 +58,40 @@ pub fn message_id(parsed: Option<&Message<'_>>, raw: &[u8]) -> String {
         .unwrap_or_else(|| format!("noid:{}", hex::encode(Sha256::digest(raw))))
 }
 
+/// Most Message-IDs [`reply_ids`] returns.
+const MAX_REPLY_IDS: usize = 50;
+
+/// The Message-IDs a message replies to (In-Reply-To, then References, nearest first),
+/// with angle brackets as [`message_id`] writes them, without repeats, at most 50.
+/// Stops at the limit, so a message with a huge References header costs no more.
+pub fn reply_ids(parsed: Option<&Message<'_>>) -> Vec<String> {
+    let Some(m) = parsed else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    let lists = [m.in_reply_to(), m.references()];
+    for list in lists.into_iter().flatten() {
+        for id in list.iter().rev() {
+            if out.len() == MAX_REPLY_IDS {
+                return out;
+            }
+            let id = format!("<{}>", id.trim_matches(['<', '>', ' ']));
+            if id.len() > 2 && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
 /// The trusted authentication results: Cloudflare's own `Authentication-Results`, which
 /// must be the topmost one.
 pub fn trusted_auth(parsed: Option<&Message<'_>>) -> Option<AuthResults> {
+    trusted_auth_from(parsed, &[auth::CLOUDFLARE_AUTHSERV_ID])
+}
+
+/// [`trusted_auth`] trusting the authserv-ids in `trusted`: a mail store passes its own id
+/// for mail it delivered between its own accounts, and Cloudflare's for mail from the
+/// filter. Only the topmost header is read, and only its `spf`, `dkim` and `dmarc` results.
+pub fn trusted_auth_from(parsed: Option<&Message<'_>>, trusted: &[&str]) -> Option<AuthResults> {
     let values: Vec<String> = parsed
         .map(|m| {
             m.headers()
@@ -69,13 +100,23 @@ pub fn trusted_auth(parsed: Option<&Message<'_>>) -> Option<AuthResults> {
                 .collect()
         })
         .unwrap_or_default();
-    auth::parse_trusted(&values)
+    auth::parse_trusted_from(&values, trusted)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use mail_parser::MessageParser;
+
+    #[test]
+    fn reply_ids_come_nearest_first_without_repeats() {
+        let raw = b"In-Reply-To: <b@x.org>\r\nReferences: <a@x.org> <b@x.org>\r\nSubject: re\r\n\r\nhi\r\n";
+        let m = MessageParser::default().parse_headers(raw);
+        assert_eq!(reply_ids(m.as_ref()), vec!["<b@x.org>", "<a@x.org>"]);
+        let raw = b"Subject: new\r\n\r\nhi\r\n";
+        let m = MessageParser::default().parse_headers(raw);
+        assert!(reply_ids(m.as_ref()).is_empty());
+    }
 
     #[test]
     fn message_id_has_brackets_or_falls_back_to_a_hash() {

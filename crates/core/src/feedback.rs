@@ -28,8 +28,8 @@ pub struct Event {
     pub message_id: String,
     pub recipient: String,
     pub outcome: Outcome,
-    /// `pipeline`, `shadow` (the would-be verdict while a domain is in shadow mode), or
-    /// `user`.
+    /// One of the [`source`] values: `pipeline`, `shadow` (the would-be verdict while a
+    /// domain is in shadow mode), `user` or `agent`.
     pub source: String,
     pub sender: String,
     pub sender_domain: Option<String>,
@@ -95,7 +95,7 @@ impl Event {
         source: &str,
         at: u64,
     ) -> Self {
-        let correspondent = correspondent.trim().to_ascii_lowercase();
+        let correspondent = base_address(correspondent);
         Self {
             v: 1,
             message_id: message_id.to_string(),
@@ -111,11 +111,60 @@ impl Event {
         }
     }
 
+    /// The store's report that `recipient` answered `correspondent` in `message_id`
+    /// automatically (an agent's answer to their mail). The correspondent may reply in that
+    /// thread unchallenged, but no correspondence is established.
+    pub fn answered(
+        message_id: &str,
+        recipient: &str,
+        correspondent: &str,
+        source: &str,
+        at: u64,
+    ) -> Self {
+        Self {
+            outcome: Outcome::Answered,
+            ..Self::contacted(message_id, recipient, correspondent, source, at)
+        }
+    }
+
+    /// The store's report that `recipient` was erased or given to someone else: cloud-smtp
+    /// forgets the recipient's correspondents and feedback. `message_id` is a stand-in,
+    /// `forget:<recipient>`, and `sender` is empty.
+    pub fn forgotten(recipient: &str, source: &str, at: u64) -> Self {
+        let recipient = recipient.trim().to_ascii_lowercase();
+        Self {
+            v: 1,
+            message_id: format!("forget:{recipient}"),
+            recipient,
+            outcome: Outcome::Forgotten,
+            source: source.to_string(),
+            sender: String::new(),
+            sender_domain: None,
+            mta_domain: None,
+            ip_key: None,
+            at,
+            tenant: None,
+        }
+    }
+
     /// Whether the sender is in the recipient's own domain: a store's report about its own
     /// users' mail never moves that domain's reputation.
     pub fn is_own_domain(&self) -> bool {
         let rcpt_domain = self.recipient.rsplit_once('@').map(|(_, d)| d);
         matches!((rcpt_domain, self.sender_domain.as_deref()), (Some(r), Some(s)) if r == s)
+    }
+}
+
+/// The mailbox an address delivers to, as correspondence is keyed: lowercased, with any
+/// plus tag removed (`Dan+Shop@Example.org` is `dan@example.org`).
+pub fn base_address(addr: &str) -> String {
+    let addr = addr.trim().to_ascii_lowercase();
+    match addr.rsplit_once('@') {
+        Some((local, domain)) => {
+            let base = local.split('+').next().unwrap_or(local);
+            format!("{base}@{domain}")
+        }
+        None => addr,
     }
 }
 
@@ -147,15 +196,16 @@ pub fn next(
 }
 
 /// [`next`] for an event from `source`: an agent's report carries `agent_weight` of the
-/// change, capped at `agent_max_change` either way, and a positive change is dropped when
-/// `positive_capped` (the tenant's daily cap for this sender domain is used up).
+/// change, capped at `agent_max_change` either way, and a positive change is limited to
+/// `gain_room`, what is left of the tenant's daily gain cap for this sender domain (`None`
+/// when no cap applies).
 pub fn next_for(
     stored: Option<Stored>,
     now: u64,
     outcome: Outcome,
     repeat_complaint: bool,
     source: &str,
-    positive_capped: bool,
+    gain_room: Option<f64>,
     cfg: &DynamicsConfig,
 ) -> (f64, f64) {
     let current = stored.map_or(NEUTRAL, |s| effective(s, now, cfg));
@@ -164,8 +214,10 @@ pub fn next_for(
         let cap = cfg.agent_max_change.abs();
         d = (d * cfg.agent_weight).clamp(-cap, cap);
     }
-    if positive_capped && d > 0.0 {
-        d = 0.0;
+    if let Some(room) = gain_room
+        && d > 0.0
+    {
+        d = d.min(room.max(0.0));
     }
     let new = reputation::clamp(current + d);
     (new, new - current)
@@ -224,29 +276,92 @@ mod tests {
     #[test]
     fn agent_reports_are_weighted_and_capped() {
         let cfg = DynamicsConfig::default();
-        let (_, person) = next_for(None, 0, Outcome::UserSpam, false, source::USER, false, &cfg);
-        let (_, agent) = next_for(
-            None,
-            0,
-            Outcome::UserSpam,
-            false,
-            source::AGENT,
-            false,
-            &cfg,
-        );
+        let (_, person) = next_for(None, 0, Outcome::UserSpam, false, source::USER, None, &cfg);
+        let (_, agent) = next_for(None, 0, Outcome::UserSpam, false, source::AGENT, None, &cfg);
         assert_eq!(person, -25.0);
         assert_eq!(agent, -2.0, "a quarter of -25 is capped at -2");
-        let (_, agent) = next_for(None, 0, Outcome::Replied, false, source::AGENT, false, &cfg);
+        let (_, agent) = next_for(None, 0, Outcome::Replied, false, source::AGENT, None, &cfg);
         assert_eq!(agent, 0.75);
     }
 
     #[test]
-    fn tenant_cap_drops_only_positive_changes() {
+    fn tenant_cap_limits_only_positive_changes() {
         let cfg = DynamicsConfig::default();
-        let (_, d) = next_for(None, 0, Outcome::Replied, false, source::USER, true, &cfg);
+        let (_, d) = next_for(
+            None,
+            0,
+            Outcome::Replied,
+            false,
+            source::USER,
+            Some(0.0),
+            &cfg,
+        );
         assert_eq!(d, 0.0);
-        let (_, d) = next_for(None, 0, Outcome::UserSpam, false, source::USER, true, &cfg);
+        let (_, d) = next_for(
+            None,
+            0,
+            Outcome::Replied,
+            false,
+            source::USER,
+            Some(1.5),
+            &cfg,
+        );
+        assert_eq!(d, 1.5, "a reply's gain is cut to what is left of the cap");
+        let (_, d) = next_for(
+            None,
+            0,
+            Outcome::UserSpam,
+            false,
+            source::USER,
+            Some(0.0),
+            &cfg,
+        );
         assert_eq!(d, -25.0);
+    }
+
+    #[test]
+    fn answered_lets_a_thread_reply_through_without_a_correspondence() {
+        let e = Event::answered(
+            "<ans@example.org>",
+            "Bot@Example.org",
+            "Ann@Example.net",
+            source::AGENT,
+            9,
+        );
+        assert_eq!(e.outcome, Outcome::Answered);
+        assert_eq!(
+            (e.recipient.as_str(), e.sender.as_str()),
+            ("bot@example.org", "ann@example.net")
+        );
+        assert!(!e.outcome.establishes_correspondence());
+        assert!(!e.outcome.moves_score());
+        assert_eq!(serde_json::to_value(&e).unwrap()["outcome"], "answered");
+    }
+
+    #[test]
+    fn base_address_drops_the_plus_tag() {
+        assert_eq!(base_address(" Dan+Shop@Example.org "), "dan@example.org");
+        assert_eq!(base_address("dan@example.org"), "dan@example.org");
+        assert_eq!(base_address("no-at-sign"), "no-at-sign");
+    }
+
+    #[test]
+    fn forgotten_names_only_the_recipient() {
+        let e = Event::forgotten(" Dan@Example.org ", source::USER, 9);
+        assert_eq!(e.recipient, "dan@example.org");
+        assert_eq!(e.message_id, "forget:dan@example.org");
+        assert!(e.sender.is_empty());
+        assert!(!e.outcome.moves_score());
+        assert!(!e.outcome.establishes_correspondence());
+        assert_eq!(serde_json::to_value(&e).unwrap()["outcome"], "forgotten");
+        let (s, d) = next(
+            None,
+            0,
+            Outcome::Forgotten,
+            false,
+            &DynamicsConfig::default(),
+        );
+        assert_eq!((s, d), (50.0, 0.0));
     }
 
     #[test]

@@ -35,6 +35,14 @@ pub enum Outcome {
     /// external address). Records an established correspondence (draft section 4.6) and
     /// never moves a score, so it can't be used to launder a sender.
     Contacted,
+    /// Our user (usually an agent, automatically) answered the sender's message. Unlike
+    /// `contacted` it establishes no correspondence: it only lets the sender reply in that
+    /// thread unchallenged for a while (draft section 4.6: a reply is never charged).
+    /// Never moves a score.
+    Answered,
+    /// The store has erased the recipient, or given the address to someone else. Deletes
+    /// the recipient's correspondent pairs and feedback rows, and never moves a score.
+    Forgotten,
 }
 
 impl Outcome {
@@ -47,6 +55,11 @@ impl Outcome {
     /// reply from the sender to that recipient is then never challenged.
     pub fn establishes_correspondence(self) -> bool {
         matches!(self, Self::Replied | Self::Contacted)
+    }
+
+    /// Whether the outcome can change a score at all. `contacted` and `forgotten` never do.
+    pub fn moves_score(self) -> bool {
+        !matches!(self, Self::Contacted | Self::Answered | Self::Forgotten)
     }
 }
 
@@ -74,10 +87,10 @@ pub struct DynamicsConfig {
     pub agent_weight: f64,
     /// Most a single report from an agent can move a score, either way.
     pub agent_max_change: f64,
-    /// Most positive reports one tenant can count for one sender domain per day. Beyond
-    /// it they are recorded but don't raise the score, so one tenant's accounts can't
-    /// launder a sender.
-    pub tenant_daily_positive_cap: u32,
+    /// Most score one tenant's reports can add to one sender domain per day, in points.
+    /// Beyond it reports are recorded but don't raise the score, so one tenant's accounts
+    /// can't launder a sender. Counts score movement, not events.
+    pub tenant_daily_gain_cap: f64,
 }
 
 impl Default for DynamicsConfig {
@@ -97,7 +110,7 @@ impl Default for DynamicsConfig {
             bad_actor_floor: 20.0,
             agent_weight: 0.25,
             agent_max_change: 2.0,
-            tenant_daily_positive_cap: 20,
+            tenant_daily_gain_cap: 10.0,
         }
     }
 }
@@ -117,7 +130,7 @@ pub fn delta(current: f64, outcome: Outcome, repeat_complaint: bool, cfg: &Dynam
         Outcome::Filtered => cfg.base_filtered,
         Outcome::UserSpam => cfg.base_user_spam,
         Outcome::UserBlocked => cfg.base_user_blocked,
-        Outcome::Contacted => return 0.0,
+        Outcome::Contacted | Outcome::Answered | Outcome::Forgotten => return 0.0,
     };
     if outcome.is_complaint() && repeat_complaint {
         return 0.0;

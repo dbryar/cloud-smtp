@@ -1,0 +1,1 @@
+{"v":1,"from":"ann@example.net","to":"dan@example.org","rcpt":"dan@example.org","messageId":"<a1@example.net>","rawSize":2048,"rawKey":"stage/1765500000000-abcdef0123456789.eml","receivedAt":1765500000,"keys":{"sender":"ann@example.net","domain":"example.net","composite":["mx.example.net","example.net"],"ip":"203.0.113.0/24"},"verdict":{"action":"deliver"}}
