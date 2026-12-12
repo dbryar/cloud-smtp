@@ -566,7 +566,9 @@ pub async fn apply_feedback(env: &Env, ev: &Event, cfg: &DynamicsConfig) -> Resu
 
 /// The `feedback_events` row that makes an event idempotent.
 /// Forgets a recipient the store has erased or reassigned: its correspondent pairs (either
-/// side), and the address on its feedback rows, and records a watermark so late events from before `at`
+/// side), and the address on its feedback rows, all as of `at`: anything newer belongs to
+/// the address's next holder and stays, so a late `forgotten` can't wipe it. Also records
+/// a watermark so late events from before `at`
 /// are ignored. Scores are kept; they belong to senders, not to the recipient. Idempotent.
 async fn forget(db: &D1Database, recipient: &str, at: f64) -> Result<()> {
     db.batch(vec![
@@ -578,15 +580,17 @@ async fn forget(db: &D1Database, recipient: &str, at: f64) -> Result<()> {
         )?,
         stmt(
             db,
-            "DELETE FROM correspondents WHERE recipient = ?1 OR correspondent = ?1",
-            &[s(recipient)],
+            "DELETE FROM correspondents WHERE (recipient = ?1 OR correspondent = ?1) \
+             AND last_at <= ?2",
+            &[s(recipient), n(at)],
         )?,
         // The rows stay, without the address, so the tenant gain-cap ledger and complaint
         // history still count; the watermark stops replays of the old events.
         stmt(
             db,
-            "UPDATE feedback_events SET recipient = 'forgotten:' || id WHERE recipient = ?1",
-            &[s(recipient)],
+            "UPDATE feedback_events SET recipient = 'forgotten:' || id \
+             WHERE recipient = ?1 AND created_at <= ?2",
+            &[s(recipient), n(at)],
         )?,
     ])
     .await?;

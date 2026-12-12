@@ -64,8 +64,9 @@ pub fn trusted_auth(parsed: Option<&Message<'_>>) -> Option<AuthResults> {
     trusted_auth_from(parsed, &[auth::CLOUDFLARE_AUTHSERV_ID])
 }
 
-/// [`trusted_auth`] trusting the authserv-ids in `trusted`: a mail store passes Cloudflare's
-/// and its own, for mail it delivered between its own accounts.
+/// [`trusted_auth`] trusting the authserv-ids in `trusted`: a mail store passes its own id
+/// for mail it delivered between its own accounts, and Cloudflare's for mail from the
+/// filter. Only the topmost header is read, and only its `spf`, `dkim` and `dmarc` results.
 pub fn trusted_auth_from(parsed: Option<&Message<'_>>, trusted: &[&str]) -> Option<AuthResults> {
     let values: Vec<String> = parsed
         .map(|m| {

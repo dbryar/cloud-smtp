@@ -1,0 +1,5 @@
+[
+ {"v":1,"message_id":"<a2@example.net>","recipient":"dan@example.org","outcome":"replied","source":"user","sender":"ann@example.net","sender_domain":"example.net","mta_domain":null,"ip_key":null,"at":1765500100,"tenant":"t1"},
+ {"v":1,"message_id":"<out1@example.org>","recipient":"dan@example.org","outcome":"contacted","source":"agent","sender":"bob@example.com","sender_domain":null,"mta_domain":null,"ip_key":null,"at":1765500200},
+ {"v":1,"message_id":"<a3@example.net>","recipient":"dan@example.org","outcome":"user_spam","source":"pipeline","sender":"spam@example.net","sender_domain":"example.net","mta_domain":"mx.example.net","ip_key":"203.0.113.0/24","at":1765500300}
+]

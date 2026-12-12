@@ -95,3 +95,15 @@ CI renders with `--placeholders`, so a key that isn't set (a fork's pull request
 ## Running your own fork
 
 Everything deployment-specific lives in your `.env` (and your fork's secrets), so a fork needs no code changes: create your own resources, fill in your own values, render, deploy. Keep `PAY_WALLET_ADDR` on a test network until you've run the validation plan ([proposal-validation](docs/design/concepts/proposal-validation/README.md)).
+
+## Upgrading to v0.3.0
+
+In this order, so the consumer can read everything before anything new is sent:
+
+1. **Queue:** `bunx wrangler queues create edge-mail-feedback-dead --message-retention-period-secs 1209600`.
+2. **Migration:** `bunx wrangler d1 execute edge-mail-rep --remote --file ../../migrations/rep/0004_feedback_dedup_sender.sql` (from `crates/filter`). It rebuilds `feedback_events`; run it in a quiet moment, since the feedback consumer may be writing to the old table while it runs, and re-send anything that lands in the DLQ meanwhile.
+3. **Render and deploy:** `bun scripts/render-wrangler.ts`, then pay, then the filter (the filter's config now has the DLQ consumer and `retry_delay`).
+4. **Only then** may a mail store send `forgotten` events (cloud-mail gates them behind a runtime flag).
+
+To roll back to v0.2.0, the mail store first stops sending `forgotten`: v0.2.0 can't decode it, so those events would go to the DLQ and then the dead queue.
+
